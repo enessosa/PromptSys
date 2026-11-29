@@ -5,6 +5,20 @@ export const PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'auto'] as co
 /** `default` = ask (the PromptSys gate), `acceptEdits` = edits inside the project run on their own, `plan` = read-only planning, `auto` = the SDK decides. */
 export type PermissionMode = (typeof PERMISSION_MODES)[number]
 
+/** How much Claude thinks before it answers (`/effort` in the terminal). */
+export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+export type EffortLevel = (typeof EFFORT_LEVELS)[number]
+
+/** A model the user's Claude Code offers; `efforts` are the effort levels it supports (empty: none). */
+export type ModelOption = { value: string; displayName: string; description: string; efforts: EffortLevel[] }
+
+/** Offered when Claude Code could not be asked for its models: the aliases every Claude Code understands. */
+export const FALLBACK_MODELS: ModelOption[] = [
+  { value: 'opus', displayName: 'Opus', description: 'Most capable model', efforts: [...EFFORT_LEVELS] },
+  { value: 'sonnet', displayName: 'Sonnet', description: 'Fast and capable for everyday tasks', efforts: [...EFFORT_LEVELS] },
+  { value: 'haiku', displayName: 'Haiku', description: 'Fastest model for simple tasks', efforts: [] },
+]
+
 export type AgentEvent =
   /** `images` are the ids of pasted images (`code_images`). */
   | { type: 'user'; text: string; images?: number[] }
@@ -27,6 +41,8 @@ export type AgentEvent =
   | { type: 'notice'; text: string; source: string }
   /** The permission mode of the session changed (emitted by the service). */
   | { type: 'mode'; mode: PermissionMode }
+  /** The model or effort of the session changed (emitted by the service); `null` = Claude Code's default. Applies from the next turn. */
+  | { type: 'model_settings'; model: string | null; effort: EffortLevel | null }
   /** How full the context window is after a turn. */
   | { type: 'context'; percentage: number; totalTokens: number; maxTokens: number }
   /** Tokens of one finished turn. */
@@ -68,6 +84,10 @@ export type TurnInput = {
   /** The SDK session id of an earlier turn: the turn continues that conversation. */
   resume?: string
   env: Record<string, string | undefined>
+  /** The model for this turn (a value from `probe().models`); without it Claude Code's default model runs. */
+  model?: string
+  /** The effort level for this turn; without it the model's default effort applies. */
+  effort?: EffortLevel
   cardTools: CardTools
   /** Asks the user. Resolves when the user answered (or the session was stopped, which denies). */
   approve(req: { toolName: string; input: unknown }): Promise<ApprovalAnswer>
@@ -83,7 +103,8 @@ export interface AgentRunner {
   runTurn(input: TurnInput): AsyncIterable<AgentEvent>
   /**
    * Starts Claude Code in `cwd` without sending a prompt (no usage): the available slash commands and skills, and the messages
-   * the user's SessionStart hooks show (`systemMessage`). Optional: without it commands appear after the first turn.
+   * the user's SessionStart hooks show (`systemMessage`), and the models the user may choose. Optional: without it commands
+   * appear after the first turn.
    */
-  probe?(input: { cwd: string; env: Record<string, string | undefined> }): Promise<{ commands: string[]; notices: string[] }>
+  probe?(input: { cwd: string; env: Record<string, string | undefined> }): Promise<{ commands: string[]; notices: string[]; models?: ModelOption[] }>
 }

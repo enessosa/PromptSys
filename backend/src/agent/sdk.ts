@@ -1,12 +1,12 @@
 // The real agent: Claude Code through `@anthropic-ai/claude-agent-sdk`, using the user's local Claude Code login.
 // Everything that depends on the shape of SDK messages sits in the pure functions `mapSdkMessage` and `preToolUseDecision`.
-import { createSdkMcpServer, query, tool, type CanUseTool, type HookCallback, type PermissionMode as SdkPermissionMode, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import { createSdkMcpServer, query, tool, type CanUseTool, type HookCallback, type ModelInfo, type PermissionMode as SdkPermissionMode, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { existsSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { z } from 'zod'
 import { LINK_KINDS } from '../card/schema.ts'
-import type { AgentEvent, AgentRunner, CardTools, ImageInput, PermissionMode, PlanWindow, TurnInput } from './runner.ts'
+import { EFFORT_LEVELS, type AgentEvent, type AgentRunner, type CardTools, type EffortLevel, type ImageInput, type ModelOption, type PermissionMode, type PlanWindow, type TurnInput } from './runner.ts'
 
 const SUMMARY_LIMIT = 2000
 const MCP_SERVER = 'promptsys'
@@ -333,9 +333,10 @@ export function createSdkRunner(): AgentRunner {
       })().catch(() => undefined)
       try {
         const commands = (await run.supportedCommands()).map((command) => command.name)
+        const models = await run.supportedModels().then(modelOptions, () => [])
         // Give the startup hooks a moment; most finish within a few hundred milliseconds.
         await Promise.race([hooksDone, new Promise((resolve) => setTimeout(resolve, 1500))])
-        return { commands, notices }
+        return { commands, notices, models }
       } finally {
         controller.abort()
         run.close()
@@ -377,6 +378,8 @@ export function createSdkRunner(): AgentRunner {
           cwd: input.cwd,
           ...(input.resume ? { resume: input.resume } : {}),
           env: input.env,
+          ...(input.model ? { model: input.model } : {}),
+          ...(input.effort ? { effort: input.effort } : {}),
           pathToClaudeCodeExecutable: claudePath,
           settingSources: ['user', 'project'],
           systemPrompt: { type: 'preset', preset: 'claude_code', append: CARD_INSTRUCTIONS },
@@ -412,6 +415,21 @@ export function createSdkRunner(): AgentRunner {
       }
     },
   }
+}
+
+/**
+ * The models of the user's Claude Code as PromptSys offers them. The "default" row is left out: no model chosen means
+ * Claude Code's default. Effort levels the SDK does not know are dropped.
+ */
+export function modelOptions(models: ModelInfo[]): ModelOption[] {
+  return models
+    .filter((m) => m.value && m.value !== 'default')
+    .map((m) => ({
+      value: m.value,
+      displayName: m.displayName || m.value,
+      description: m.description ?? '',
+      efforts: m.supportsEffort === false ? [] : (m.supportedEffortLevels ?? []).filter((e): e is EffortLevel => (EFFORT_LEVELS as readonly string[]).includes(e)),
+    }))
 }
 
 /** Context window usage after a turn: the SDK's own figure, else computed from the result's per-model usage. */

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { mkdtempSync, mkdirSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { imageMessage, contextFromResult, findClaudeExecutable, hookSystemMessage, isInsideProject, mapSdkMessage, planUsageFromResponse, preToolUseDecision, sdkPermissionMode, usageFromResult } from './sdk.ts'
+import { imageMessage, contextFromResult, findClaudeExecutable, hookSystemMessage, isInsideProject, mapSdkMessage, modelOptions, planUsageFromResponse, preToolUseDecision, sdkPermissionMode, usageFromResult } from './sdk.ts'
 
 // Hand-written message shapes (only the fields the mapping reads).
 const msg = (m: unknown) => m as SDKMessage
@@ -220,3 +220,20 @@ describe('imageMessage', () => {
   })
 })
 
+
+describe('modelOptions', () => {
+  it('drops the default row, keeps known effort levels and empties them for models without effort', () => {
+    expect(
+      modelOptions([
+        { value: 'default', displayName: 'Default (recommended)', description: 'Opus 5.5' },
+        { value: 'opus', displayName: 'Opus', description: 'Most capable', supportsEffort: true, supportedEffortLevels: ['low', 'high', 'max'] },
+        { value: 'haiku', displayName: 'Haiku', description: 'Fast', supportsEffort: false, supportedEffortLevels: ['low'] },
+        { value: 'sonnet', displayName: '', description: '' },
+      ]),
+    ).toEqual([
+      { value: 'opus', displayName: 'Opus', description: 'Most capable', efforts: ['low', 'high', 'max'] },
+      { value: 'haiku', displayName: 'Haiku', description: 'Fast', efforts: [] },
+      { value: 'sonnet', displayName: 'sonnet', description: '', efforts: [] },
+    ])
+  })
+})
