@@ -5,7 +5,7 @@ import { eventJson, subscribeSse } from '../../api/sse.ts'
 import type { AppMode, CodeSession, PlanUsage, CodeSessionDetail, CodeStatus, GitInfo, PermissionMode, SessionCard, SessionChanges } from '../../api/types.ts'
 import { keys } from '../cards/hooks.ts'
 import { useSaveSettings, useSettings } from '../settings/hooks.ts'
-import { applyEvent, emptyState, fromRecord, replay, type ApprovalReply, type CodeEvent, type PastedImage, type SessionState } from './model.ts'
+import { applyEvent, emptyState, fromRecord, replay, type ApprovalReply, type CodeEvent, type ModelChoice, type PastedImage, type SessionState } from './model.ts'
 
 export const codeKeys = {
   status: ['code', 'status'] as const,
@@ -127,6 +127,12 @@ export function useSetPermissionMode(sessionId: number) {
   })
 }
 
+export function useSetModelChoice(sessionId: number) {
+  return useMutation({
+    mutationFn: (choice: ModelChoice) => api<CodeSession>(`/api/code/sessions/${sessionId}`, { method: 'PATCH', body: choice }),
+  })
+}
+
 /** Branch and dirty flag of the project; reloaded after every finished turn (`turns`). */
 export function useGitInfo(sessionId: number, turns: number) {
   return useQuery({
@@ -191,7 +197,7 @@ export function useCodeSession(sessionId: number) {
   })
   const data = detail.data
   // History as a state; live events continue from it (the first one takes it over).
-  const seed = useMemo(() => (data ? replay(data.events.map(fromRecord), emptyState(data.session.status, data.slashCommands, data.session.permissionMode)) : emptyState()), [data])
+  const seed = useMemo(() => (data ? replay(data.events.map(fromRecord), emptyState(data.session.status, data.slashCommands, data.session.permissionMode, { model: data.session.model, effort: data.session.effort })) : emptyState()), [data])
   // Live state belongs to one loaded history: the view is reused when the user switches sessions, and after a reset the
   // history starts again at seq 1. A state left over from another session or from before the reset must not show here.
   const [live, setLiveFor] = useState<{ seed: SessionState; state: SessionState } | null>(null)
@@ -233,7 +239,10 @@ export function useCodeSession(sessionId: number) {
   /** Shows a mode change at once; the `mode` event from the stream confirms it (and updates other tabs). */
   const setMode = (permissionMode: PermissionMode) => setLive((s) => ({ ...(s ?? seed), permissionMode }))
 
-  return { detail, state, setMode }
+  /** Like `setMode`: shown at once, confirmed by the `model_settings` event. */
+  const setChoice = (choice: ModelChoice) => setLive((s) => ({ ...(s ?? seed), choice }))
+
+  return { detail, state, setMode, setChoice }
 }
 
 export const imageUrl = (sessionId: number, imageId: number) => `/api/code/sessions/${sessionId}/images/${imageId}`

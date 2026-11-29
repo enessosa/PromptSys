@@ -4,10 +4,11 @@ import { DiffIcon, SidebarExpandIcon, SquareFillIcon, XIcon } from '@primer/octi
 import { ApiError } from '../../api/client.ts'
 import { EmptyState } from '../../components/EmptyState.tsx'
 import { ChangesPanel } from './ChangesPanel.tsx'
-import { imageUrl, useCodeSession, useCodeStatus, useGitInfo, useRemoveQueued, useResolveApproval, useSendMessage, useSetPermissionMode, useStopSession } from './hooks.ts'
+import { imageUrl, useCodeSession, useCodeStatus, useGitInfo, useRemoveQueued, useResolveApproval, useSendMessage, useSetModelChoice, useSetPermissionMode, useStopSession } from './hooks.ts'
 import { ModeSwitch } from './ModeSwitch.tsx'
 import { useCards } from '../cards/hooks.ts'
-import { cardMatches, cardMention, formatCost, IMAGE_MAX_BYTES, IMAGE_MAX_COUNT, imageFromDataUrl, isPasteImageType, nextMode, slashMatches, slashToken, STATUS_LABEL, type PastedImage } from './model.ts'
+import { cardMatches, cardMention, formatCost, IMAGE_MAX_BYTES, IMAGE_MAX_COUNT, imageFromDataUrl, isPasteImageType, nextMode, slashMatches, slashToken, STATUS_LABEL, type ModelChoice, type PastedImage } from './model.ts'
+import type { ModelOption } from '../../api/types.ts'
 import { SidePanel, type SideTab } from './SidePanel.tsx'
 import { StatusLine } from './StatusLine.tsx'
 import { Timeline } from './Timeline.tsx'
@@ -27,7 +28,7 @@ const readAsDataUrl = (file: File) =>
 
 export function CodeSessionView({ sessionId }: { sessionId: number }) {
   const status = useCodeStatus()
-  const { detail, state, setMode } = useCodeSession(sessionId)
+  const { detail, state, setMode, setChoice } = useCodeSession(sessionId)
 
   if (detail.error instanceof ApiError && detail.error.code === 'feature_requires_claude_code_mode') {
     return (
@@ -45,10 +46,20 @@ export function CodeSessionView({ sessionId }: { sessionId: number }) {
     const missing = detail.error instanceof ApiError && detail.error.status === 404
     return <EmptyState title={missing ? 'This session does not exist' : 'Session could not be loaded'}>{detail.error.message}</EmptyState>
   }
-  return <SessionBody sessionId={sessionId} title={detail.data.session.title} projectPath={detail.data.session.projectPath} state={state} setMode={setMode} showCost={status.data?.codeAuth === 'api_key'} />
+  return <SessionBody sessionId={sessionId} title={detail.data.session.title} projectPath={detail.data.session.projectPath} models={detail.data.models} state={state} setMode={setMode} setChoice={setChoice} showCost={status.data?.codeAuth === 'api_key'} />
 }
 
-type BodyProps = { sessionId: number; title: string; projectPath: string; state: ReturnType<typeof useCodeSession>['state']; setMode: ReturnType<typeof useCodeSession>['setMode']; showCost: boolean }
+type Session = ReturnType<typeof useCodeSession>
+type BodyProps = {
+  sessionId: number
+  title: string
+  projectPath: string
+  models: ModelOption[]
+  state: Session['state']
+  setMode: Session['setMode']
+  setChoice: Session['setChoice']
+  showCost: boolean
+}
 
 const changesKey = (id: number) => `promptsys.code.changes.${id}`
 
@@ -70,7 +81,7 @@ function loadSideTab(id: number): SideTab {
   }
 }
 
-function SessionBody({ sessionId, title, projectPath, state, setMode, showCost }: BodyProps) {
+function SessionBody({ sessionId, title, projectPath, models, state, setMode, setChoice, showCost }: BodyProps) {
   const send = useSendMessage(sessionId)
   const approve = useResolveApproval(sessionId)
   const stop = useStopSession(sessionId)
@@ -80,6 +91,7 @@ function SessionBody({ sessionId, title, projectPath, state, setMode, showCost }
   const [panel, setPanel] = useState(true)
   const [changesOpen, setChangesOpen] = useState(() => loadChangesOpen(sessionId))
   const permission = useSetPermissionMode(sessionId)
+  const modelChoice = useSetModelChoice(sessionId)
   const git = useGitInfo(sessionId, state.turns)
   const [sideTab, setSideTab] = useState<SideTab>(() => loadSideTab(sessionId))
   const [expandedAgent, setExpandedAgent] = useState<string | null>(null)
@@ -150,6 +162,13 @@ function SessionBody({ sessionId, title, projectPath, state, setMode, showCost }
     const before = state.permissionMode
     setMode(mode)
     permission.mutate(mode, { onError: () => setMode(before) })
+  }
+
+  /** Applies from the next message; a running turn keeps its model. */
+  const changeChoice = (choice: ModelChoice) => {
+    const before = state.choice
+    setChoice(choice)
+    modelChoice.mutate(choice, { onError: () => setChoice(before) })
   }
 
   /** While the agent works, the message is queued (like in the terminal) and runs when the turn ends. */
@@ -332,7 +351,7 @@ function SessionBody({ sessionId, title, projectPath, state, setMode, showCost }
             ))}
           </ol>
         )}
-        <StatusLine projectPath={projectPath} state={state} git={git.data} onMode={changeMode} busy={busy} />
+        <StatusLine projectPath={projectPath} state={state} git={git.data} models={models} onMode={changeMode} onChoice={changeChoice} busy={busy} />
         {attachments.length > 0 && (
           <ul className={styles.attachments} aria-label="Attached images">
             {attachments.map((a, i) => (

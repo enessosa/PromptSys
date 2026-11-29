@@ -46,7 +46,7 @@ describe('migration 0005', () => {
     db.exec("INSERT INTO cards (title, body, kind) VALUES ('old', '', 'note')")
     db.exec('DROP INDEX idx_cards_code_session; ALTER TABLE cards DROP COLUMN code_session_id; ALTER TABLE cards DROP COLUMN origin; ALTER TABLE cards DROP COLUMN review_status')
     db.exec('DROP TABLE code_images; DROP TABLE code_events; DROP TABLE code_sessions; DELETE FROM schema_migrations WHERE version >= 5')
-    expect(migrate(db)).toEqual(['0005_code_mode.sql', '0006_code_permission_mode.sql', '0007_code_images.sql'])
+    expect(migrate(db)).toEqual(['0005_code_mode.sql', '0006_code_permission_mode.sql', '0007_code_images.sql', '0008_code_model_effort.sql'])
     expect(db.prepare('SELECT title, origin, review_status, code_session_id FROM cards').all()).toEqual([
       { title: 'old', origin: null, review_status: null, code_session_id: null },
     ])
@@ -564,6 +564,72 @@ describe('migration 0006', () => {
     expect(migrate(db)).toEqual(['0006_code_permission_mode.sql'])
     expect(db.prepare('SELECT permission_mode FROM code_sessions').get()).toEqual({ permission_mode: 'default' })
     expect(() => db.exec("UPDATE code_sessions SET permission_mode = 'bypassPermissions'")).toThrow()
+  })
+})
+
+describe('migration 0008', () => {
+  it('adds model, effort (NULL = default) and the offered models, and validates the effort', () => {
+    const db = openDatabase(':memory:')
+    migrate(db)
+    db.exec('ALTER TABLE code_sessions DROP COLUMN model; ALTER TABLE code_sessions DROP COLUMN effort; ALTER TABLE code_sessions DROP COLUMN available_models; DELETE FROM schema_migrations WHERE version = 8')
+    db.exec("INSERT INTO code_sessions (title, project_path) VALUES ('s', '/x')")
+    expect(migrate(db)).toEqual(['0008_code_model_effort.sql'])
+    expect(db.prepare('SELECT model, effort, available_models FROM code_sessions').get()).toEqual({ model: null, effort: null, available_models: '[]' })
+    expect(() => db.exec("UPDATE code_sessions SET effort = 'extreme'")).toThrow()
+  })
+})
+
+describe('model and effort', () => {
+  it('start at the default, offer the models from the probe and persist via PATCH with a model_settings event', async () => {
+    const { send, codeMode, session, events } = setup()
+    await codeMode()
+    const s = await session()
+    expect(s).toMatchObject({ model: null, effort: null })
+    const detail = (await send('GET', `/code/sessions/${s.id}`)).body
+    expect(detail.models.map((m: { value: string }) => m.value)).toEqual(['fake-opus', 'fake-haiku'])
+    expect(detail.models[1].efforts).toEqual([])
+    const res = await send('PATCH', `/code/sessions/${s.id}`, { model: 'fake-opus', effort: 'high' })
+    expect(res.body).toMatchObject({ model: 'fake-opus', effort: 'high' })
+    // Only one field: the other stays.
+    expect((await send('PATCH', `/code/sessions/${s.id}`, { effort: 'max' })).body).toMatchObject({ model: 'fake-opus', effort: 'max' })
+    // The same values again change nothing and emit nothing.
+    await send('PATCH', `/code/sessions/${s.id}`, { effort: 'max' })
+    expect((await send('PATCH', `/code/sessions/${s.id}`, { model: null, effort: null })).body).toMatchObject({ model: null, effort: null })
+    expect((await events(s.id)).filter((e) => e.type === 'model_settings').map((e) => e.payload)).toEqual([
+      { model: 'fake-opus', effort: 'high' },
+      { model: 'fake-opus', effort: 'max' },
+      { model: null, effort: null },
+    ])
+    for (const bad of [{ effort: 'extreme' }, { effort: '' }, { model: '' }, { model: 'a b' }, { model: 'x;rm' }]) {
+      expect((await send('PATCH', `/code/sessions/${s.id}`, bad)).status).toBe(400)
+    }
+  })
+
+  it('pass the chosen model and effort to the next turn, and nothing while they are the default', async () => {
+    const seen: { model?: string; effort?: string }[] = []
+    const runner: AgentRunner = {
+      available: async () => ({ ok: true }),
+      async *runTurn(input) {
+        seen.push({ ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}) })
+        yield { type: 'result', isError: false }
+      },
+    }
+    const { send, codeMode, session, waitFor } = setup(runner)
+    await codeMode()
+    const s = await session()
+    await send('POST', `/code/sessions/${s.id}/messages`, { text: 'one' })
+    await waitFor(s.id, 'idle')
+    await send('PATCH', `/code/sessions/${s.id}`, { model: 'sonnet', effort: 'low' })
+    await send('POST', `/code/sessions/${s.id}/messages`, { text: 'two' })
+    await waitFor(s.id, 'idle')
+    expect(seen).toEqual([{}, { model: 'sonnet', effort: 'low' }])
+  })
+
+  it('offer the fallback aliases when Claude Code could not be asked for its models', async () => {
+    const { send, codeMode, session } = setup({ available: async () => ({ ok: true }), async *runTurn() {} })
+    await codeMode()
+    const s = await session()
+    expect((await send('GET', `/code/sessions/${s.id}`)).body.models.map((m: { value: string }) => m.value)).toEqual(['opus', 'sonnet', 'haiku'])
   })
 })
 

@@ -5,14 +5,20 @@ import { z } from 'zod'
 import { idSchema, parse, parseBody } from '../common/validation.ts'
 import { createSettingsRepository, requireMode } from '../settings/index.ts'
 import type { AgentRunner } from './runner.ts'
-import { IMAGE_TYPES, PERMISSION_MODES } from './runner.ts'
+import { EFFORT_LEVELS, IMAGE_TYPES, PERMISSION_MODES } from './runner.ts'
 import { createAgentService, type AgentService } from './service.ts'
 
 const PING_INTERVAL_MS = 15_000
 
 const createSessionSchema = z.object({ projectPath: z.string().trim().min(1).max(1000), title: z.string().trim().min(1).max(200).optional() })
 const updateSchema = z
-  .object({ title: z.string().trim().min(1).max(200), permissionMode: z.enum(PERMISSION_MODES) })
+  .object({
+    title: z.string().trim().min(1).max(200),
+    permissionMode: z.enum(PERMISSION_MODES),
+    /** `null` = Claude Code's default model. */
+    model: z.string().trim().min(1).max(200).regex(/^[\w.:@[\]/-]+$/, 'not a model name').nullable(),
+    effort: z.enum(EFFORT_LEVELS).nullable(),
+  })
   .partial()
   .strict()
   .refine((v) => Object.keys(v).length > 0, 'At least one field is required')
@@ -66,9 +72,10 @@ export function agentRoutes(db: DatabaseSync, runner: AgentRunner, service: Agen
   routes.get('/code/sessions/:id', async (c) => c.json(await service.get(idParam(c))))
   routes.patch('/code/sessions/:id', async (c) => {
     const id = idParam(c)
-    const { title, permissionMode } = await parseBody(c, updateSchema)
+    const { title, permissionMode, model, effort } = await parseBody(c, updateSchema)
     if (title !== undefined) service.rename(id, title)
     if (permissionMode !== undefined) service.setPermissionMode(id, permissionMode)
+    if (model !== undefined || effort !== undefined) service.setModelSettings(id, { model, effort })
     return c.json((await service.get(id)).session)
   })
   routes.post('/code/sessions/:id/reset', async (c) => c.json(await service.reset(idParam(c))))

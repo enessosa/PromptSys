@@ -1,19 +1,26 @@
 import type { ChangeEvent } from 'react'
-import type { GitInfo, PermissionMode } from '../../api/types.ts'
-import { CONTEXT_SEGMENTS, contextBar, folderName, formatTokens, MODE_HINT, MODE_LABEL, PERMISSION_MODES, type SessionState } from './model.ts'
+import type { EffortLevel, GitInfo, ModelOption, PermissionMode } from '../../api/types.ts'
+import { chooseModel, CONTEXT_SEGMENTS, contextBar, EFFORT_LABEL, effortsFor, folderName, formatTokens, MODE_HINT, MODE_LABEL, modelChoices, PERMISSION_MODES, type ModelChoice, type SessionState } from './model.ts'
 import styles from './code.module.css'
 
 type Props = {
   projectPath: string
   state: SessionState
   git: GitInfo | undefined
+  /** The models the user's Claude Code offers. */
+  models: ModelOption[]
   onMode: (mode: PermissionMode) => void
+  /** Model and effort for the next turns. */
+  onChoice: (choice: ModelChoice) => void
   /** While the agent works the line shows how to interrupt it. */
   busy?: boolean
 }
 
-/** Like Claude Code's status line: model, folder, git branch, context usage and the permission mode (changeable). Plan limits are account-wide and shown in the session list. */
-export function StatusLine({ projectPath, state, git, onMode, busy = false }: Props) {
+/**
+ * Like Claude Code's status line: model, folder, git branch, context usage, then model, effort and permission mode
+ * (changeable). Plan limits are account-wide and shown in the session list.
+ */
+export function StatusLine({ projectPath, state, git, models, onMode, onChoice, busy = false }: Props) {
   const mode = state.permissionMode
   const context = state.context
   const tk = state.tokens
@@ -34,6 +41,7 @@ export function StatusLine({ projectPath, state, git, onMode, busy = false }: Pr
       )}
       <span className={styles.spacer} />
       {busy && <span className={styles.escHint}>Esc to interrupt</span>}
+      <ModelSelects models={models} choice={state.choice} running={state.model} onChoice={onChoice} />
       <label className={styles.modeSelect} data-active={mode !== 'default' || undefined} title={`${MODE_HINT[mode]} (Shift+Tab cycles)`}>
         <span className={styles.srOnly}>Permission mode</span>
         <select aria-label="Permission mode" value={mode} onChange={(e: ChangeEvent<HTMLSelectElement>) => onMode(e.target.value as PermissionMode)}>
@@ -45,6 +53,47 @@ export function StatusLine({ projectPath, state, git, onMode, busy = false }: Pr
         </select>
       </label>
     </div>
+  )
+}
+
+function ModelSelects({ models, choice, running, onChoice }: { models: ModelOption[]; choice: ModelChoice; running: string | null; onChoice: (choice: ModelChoice) => void }) {
+  const options = modelChoices(models, choice.model)
+  const efforts = effortsFor(options, choice.model)
+  const chosen = options.find((m) => m.value === choice.model)
+  const modelTitle = [chosen?.description || (chosen ? '' : "Claude Code's default model"), running ? `Last turn: ${running}` : '', 'Applies from the next message']
+    .filter(Boolean)
+    .join(' · ')
+  return (
+    <>
+      <label className={styles.modeSelect} data-active={choice.model !== null || undefined} title={modelTitle}>
+        <span className={styles.srOnly}>Model</span>
+        <select aria-label="Model" value={choice.model ?? ''} onChange={(e: ChangeEvent<HTMLSelectElement>) => onChoice(chooseModel(options, choice, e.target.value || null))}>
+          <option value="">Default model</option>
+          {options.map((m) => (
+            <option key={m.value} value={m.value}>
+              {m.displayName}
+            </option>
+          ))}
+        </select>
+      </label>
+      {efforts.length > 0 && (
+        <label className={styles.modeSelect} data-active={choice.effort !== null || undefined} title="How much Claude thinks before it answers · Applies from the next message">
+          <span className={styles.srOnly}>Effort</span>
+          <select
+            aria-label="Effort"
+            value={choice.effort ?? ''}
+            onChange={(e: ChangeEvent<HTMLSelectElement>) => onChoice({ ...choice, effort: (e.target.value || null) as EffortLevel | null })}
+          >
+            <option value="">Default effort</option>
+            {efforts.map((level) => (
+              <option key={level} value={level}>
+                {EFFORT_LABEL[level]}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+    </>
   )
 }
 

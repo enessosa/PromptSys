@@ -65,6 +65,17 @@ test('claude code mode: session, echo, card, approval, review, second session, b
     await expect(page.getByRole('button', { name: 'Allow' })).toHaveCount(0)
     await expect(page.getByRole('status')).toContainText(/idle/i)
 
+    // Model and effort: the next turn runs with the chosen ones (the fake agent reports both).
+    await line.getByRole('combobox', { name: 'Model' }).selectOption('fake-opus')
+    await line.getByRole('combobox', { name: 'Effort' }).selectOption('high')
+    await box.fill('which model')
+    await page.getByRole('button', { name: 'Send' }).click()
+    await expect(page.getByRole('list', { name: 'Timeline' })).toContainText('Effort: high')
+    await expect(line).toContainText('fake-opus')
+    await line.getByRole('combobox', { name: 'Model' }).selectOption('fake-haiku')
+    await expect(line.getByRole('combobox', { name: 'Effort' })).toHaveCount(0)
+    await expect(page.getByRole('status')).toContainText(/idle/i)
+
     // Changes panel: the temp folder is no git repository.
     await page.getByRole('button', { name: 'Show changes' }).click()
     await expect(page.getByRole('complementary', { name: 'Changes' })).toContainText('not a git repository')

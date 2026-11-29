@@ -7,7 +7,7 @@ import type { Card, LinkKind } from '../card/schema.ts'
 import { AppError } from '../common/errors.ts'
 import { createSettingsRepository } from '../settings/index.ts'
 import { gitChanges, gitInfo } from './git.ts'
-import type { AgentEvent, AgentRunner, ApprovalAnswer, CardTools, ImageInput, ImageMediaType, PermissionMode, QueuedMessage } from './runner.ts'
+import { FALLBACK_MODELS, type AgentEvent, type AgentRunner, type ApprovalAnswer, type CardTools, type EffortLevel, type ImageInput, type ImageMediaType, type ModelOption, type PermissionMode, type QueuedMessage } from './runner.ts'
 
 type SessionStatus = Extract<AgentEvent, { type: 'status' }>['status']
 
@@ -17,6 +17,10 @@ export type CodeSession = {
   projectPath: string
   status: SessionStatus
   permissionMode: PermissionMode
+  /** `null` = Claude Code's default model. */
+  model: string | null
+  /** `null` = the model's default effort. */
+  effort: EffortLevel | null
   createdAt: string
   updatedAt: string
 }
@@ -40,6 +44,8 @@ const toSession = (row: Row): CodeSession => ({
   projectPath: row.project_path as string,
   status: row.status as SessionStatus,
   permissionMode: row.permission_mode as PermissionMode,
+  model: (row.model as string | null) ?? null,
+  effort: (row.effort as EffortLevel | null) ?? null,
   createdAt: row.created_at as string,
   updatedAt: row.updated_at as string,
 })
@@ -169,8 +175,9 @@ export function createAgentService(db: DatabaseSync, runner: AgentRunner) {
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const timeout = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error('timeout')), 10_000)))
-      const { commands, notices } = await Promise.race([runner.probe({ cwd: projectPath, env: envFor() }), timeout])
+      const { commands, notices, models } = await Promise.race([runner.probe({ cwd: projectPath, env: envFor() }), timeout])
       if (commands.length > 0) db.prepare('UPDATE code_sessions SET slash_commands = ? WHERE id = ?').run(JSON.stringify(commands), sessionId)
+      if (models && models.length > 0) db.prepare('UPDATE code_sessions SET available_models = ? WHERE id = ?').run(JSON.stringify(models), sessionId)
       if (withNotices) for (const text of notices) emit(sessionId, { type: 'notice', text, source: 'SessionStart' })
     } catch {
       // No list yet: the first turn's init message fills it.
@@ -241,6 +248,8 @@ export function createAgentService(db: DatabaseSync, runner: AgentRunner) {
         ...(images.length > 0 ? { images } : {}),
         ...(sdkSessionId ? { resume: sdkSessionId } : {}),
         env: envFor(),
+        ...(session.model ? { model: session.model } : {}),
+        ...(session.effort ? { effort: session.effort } : {}),
         cardTools: cardToolsFor(sessionId),
         signal: turn.controller.signal,
         getPermissionMode: () => row(sessionId).permission_mode as PermissionMode,
@@ -352,7 +361,8 @@ export function createAgentService(db: DatabaseSync, runner: AgentRunner) {
 
     async get(id: number) {
       let found = row(id)
-      if ((JSON.parse(found.slash_commands as string) as string[]).length === 0) {
+      // Sessions from before the model choice have no models yet: ask Claude Code once.
+      if ((JSON.parse(found.slash_commands as string) as string[]).length === 0 || (JSON.parse(found.available_models as string) as ModelOption[]).length === 0) {
         await probe(id, found.project_path as string, false)
         found = row(id)
       }
@@ -360,7 +370,9 @@ export function createAgentService(db: DatabaseSync, runner: AgentRunner) {
         .prepare('SELECT seq, type, payload, created_at FROM code_events WHERE session_id = ? ORDER BY seq')
         .all(id)
         .map((e) => ({ seq: e.seq as number, type: e.type as string, payload: JSON.parse(e.payload as string) as Record<string, unknown>, createdAt: e.created_at as string }))
-      return { session: toSession(found), slashCommands: JSON.parse(found.slash_commands as string) as string[], events }
+      const stored = JSON.parse(found.available_models as string) as ModelOption[]
+      const models = stored.length > 0 ? stored : FALLBACK_MODELS
+      return { session: toSession(found), slashCommands: JSON.parse(found.slash_commands as string) as string[], models, events }
     },
 
     rename(id: number, title: string): CodeSession {
@@ -375,6 +387,20 @@ export function createAgentService(db: DatabaseSync, runner: AgentRunner) {
       db.prepare(`UPDATE code_sessions SET permission_mode = ?, updated_at = ${NOW} WHERE id = ?`).run(mode, id)
       emit(id, { type: 'mode', mode })
       for (const listener of active.get(id)?.modeListeners ?? []) listener(mode)
+      return toSession(row(id))
+    },
+
+    /**
+     * Chooses the model and effort level (`null` = Claude Code's default). A running turn keeps its model; the choice
+     * applies from the next message, like `/model` between two prompts.
+     */
+    setModelSettings(id: number, settings: { model?: string | null; effort?: EffortLevel | null }): CodeSession {
+      const current = toSession(row(id))
+      const model = settings.model === undefined ? current.model : settings.model
+      const effort = settings.effort === undefined ? current.effort : settings.effort
+      if (model === current.model && effort === current.effort) return current
+      db.prepare(`UPDATE code_sessions SET model = ?, effort = ?, updated_at = ${NOW} WHERE id = ?`).run(model, effort, id)
+      emit(id, { type: 'model_settings', model, effort })
       return toSession(row(id))
     },
 

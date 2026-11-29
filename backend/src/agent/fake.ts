@@ -8,13 +8,21 @@ export function createFakeRunner(): AgentRunner {
       return { ok: true }
     },
     async probe() {
-      return { commands: ['save', 'plantuml'], notices: [] }
+      return {
+        commands: ['save', 'plantuml'],
+        notices: [],
+        models: [
+          { value: 'fake-opus', displayName: 'Fake Opus', description: 'Most capable', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+          { value: 'fake-haiku', displayName: 'Fake Haiku', description: 'Fastest', efforts: [] },
+        ],
+      }
     },
     async *runTurn(input: TurnInput): AsyncGenerator<AgentEvent> {
       const sdkSessionId = input.resume ?? `fake-${++counter}`
       // The card block that PromptSys prepends is not part of what the user typed.
       const typed = input.prompt.replace(/^<promptsys-cards>[\s\S]*?<\/promptsys-cards>\s*/, '')
-      yield { type: 'init', sdkSessionId, model: 'fake-model', slashCommands: ['save', 'plantuml'] }
+      yield { type: 'init', sdkSessionId, model: input.model ?? 'fake-model', slashCommands: ['save', 'plantuml'] }
+      if (input.effort) yield { type: 'text', text: `Effort: ${input.effort}` }
       yield { type: 'text', text: `Working on: ${typed}${input.images?.length ? ` (${input.images.length} image${input.images.length > 1 ? 's' : ''})` : ''}` }
       try {
         await input.cardTools.recordCard({ title: `Understanding: ${typed.slice(0, 40)}`, body: `The task was: ${typed}` })

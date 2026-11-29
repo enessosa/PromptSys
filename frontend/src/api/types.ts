@@ -306,12 +306,22 @@ export type CodeSessionStatus = 'idle' | 'running' | 'waiting_approval' | 'error
 /** How much the agent may do without asking. Ask = `default`; "bypass" is deliberately not offered. */
 export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'auto'
 
+/** How much Claude thinks before it answers (`/effort` in the terminal). */
+export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+
+/** A model the user's Claude Code offers; `efforts` are the effort levels it supports (empty: none). */
+export type ModelOption = { value: string; displayName: string; description: string; efforts: EffortLevel[] }
+
 export type CodeSession = {
   id: number
   title: string
   projectPath: string
   status: CodeSessionStatus
   permissionMode: PermissionMode
+  /** `null` = Claude Code's default model. */
+  model: string | null
+  /** `null` = the model's default effort. */
+  effort: EffortLevel | null
   createdAt: string
   updatedAt: string
 }
@@ -321,7 +331,7 @@ export type CodeStatus = { available: boolean; reason?: string; mode: AppMode; c
 /** One persisted event as `GET /code/sessions/:id` returns it. */
 export type CodeEventRecord = { seq: number; type: string; payload: Record<string, unknown>; createdAt: string }
 
-export type CodeSessionDetail = { session: CodeSession; slashCommands: string[]; events: CodeEventRecord[] }
+export type CodeSessionDetail = { session: CodeSession; slashCommands: string[]; models: ModelOption[]; events: CodeEventRecord[] }
 
 export type SessionCard = { id: number; title: string; body: string; reviewStatus: ReviewStatus; version: number }
 
