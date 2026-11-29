@@ -88,6 +88,7 @@ Version 1 uses **self-citation + similarity ablation**, both of which work with 
 A second mode for coding sessions on a local project folder. It runs your installed Claude Code through the Claude Agent SDK and shares the card library with API mode.
 - [x] Sessions with a live timeline, tool approvals, permission modes (ask, accept edits, plan, auto) and a stop button
 - [x] Status line: model, folder, git branch, context usage, tokens; plan limits once for all sessions
+- [x] Model and effort per session, chosen from the models of the installed Claude Code (default: Claude Code's own default)
 - [x] Changes panel (uncommitted diff), subagents panel, slash commands and skills of your setup, highlighted code blocks
 - [x] The agent proposes glossary cards (terms and resources, sorted into folders); you confirm, correct or reject them, and only accepted cards join the library
 - [x] Confirmed cards bind later turns; reference any card in a message with `@` or by dragging it in

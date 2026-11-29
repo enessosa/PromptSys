@@ -1,4 +1,4 @@
-import type { CodeEventRecord, CodeSessionStatus, PermissionMode } from '../../api/types.ts'
+import type { CodeEventRecord, CodeSessionStatus, EffortLevel, ModelOption, PermissionMode } from '../../api/types.ts'
 
 /** A live or stored event: `seq` and `type` plus the payload fields side by side. */
 export type CodeEvent = { seq: number; type: string; [field: string]: unknown }
@@ -76,7 +76,10 @@ export type SessionState = {
   /** Result of the latest finished turn. */
   lastResult: { isError: boolean; costUsd?: number; durationMs?: number } | null
   permissionMode: PermissionMode
+  /** The model the latest turn ran with, as Claude Code reported it. */
   model: string | null
+  /** The model and effort chosen for the next turns (`null` = Claude Code's default). */
+  choice: ModelChoice
   /** Context window usage (percent) after the latest turn. */
   context: { percentage: number; totalTokens: number; maxTokens: number } | null
   /** Tokens summed over all `usage` events of the session. */
@@ -87,7 +90,16 @@ export type SessionState = {
   queue: QueuedMessage[]
 }
 
-export const emptyState = (status: CodeSessionStatus = 'idle', slashCommands: string[] = [], permissionMode: PermissionMode = 'default'): SessionState => ({
+export type ModelChoice = { model: string | null; effort: EffortLevel | null }
+
+export const DEFAULT_CHOICE: ModelChoice = { model: null, effort: null }
+
+export const emptyState = (
+  status: CodeSessionStatus = 'idle',
+  slashCommands: string[] = [],
+  permissionMode: PermissionMode = 'default',
+  choice: ModelChoice = DEFAULT_CHOICE,
+): SessionState => ({
   lastSeq: 0,
   items: [],
   agents: [],
@@ -96,6 +108,7 @@ export const emptyState = (status: CodeSessionStatus = 'idle', slashCommands: st
   lastResult: null,
   permissionMode,
   model: null,
+  choice,
   context: null,
   tokens: { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 },
   turns: 0,
@@ -203,6 +216,14 @@ export function applyEvent(state: SessionState, ev: CodeEvent): SessionState {
     }
     case 'mode':
       return { ...next, permissionMode: PERMISSION_MODES.includes(ev.mode as PermissionMode) ? (ev.mode as PermissionMode) : state.permissionMode }
+    case 'model_settings':
+      return {
+        ...next,
+        choice: {
+          model: typeof ev.model === 'string' ? ev.model : null,
+          effort: EFFORT_LEVELS.includes(ev.effort as EffortLevel) ? (ev.effort as EffortLevel) : null,
+        },
+      }
     case 'context':
       return typeof ev.percentage === 'number'
         ? { ...next, context: { percentage: ev.percentage, totalTokens: Number(ev.totalTokens) || 0, maxTokens: Number(ev.maxTokens) || 0 } }
@@ -299,6 +320,33 @@ export const formatCost = (usd: number) => `$${usd.toFixed(usd < 0.1 ? 4 : 2)}`
 export const GATED_TIP = 'Only available in API mode'
 
 export const PERMISSION_MODES: PermissionMode[] = ['default', 'acceptEdits', 'plan', 'auto']
+
+export const EFFORT_LEVELS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max']
+
+export const EFFORT_LABEL: Record<EffortLevel, string> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' }
+
+/**
+ * The models to offer: Claude Code's list, plus the chosen model if the list no longer has it (so the select shows it).
+ */
+export function modelChoices(models: ModelOption[], chosen: string | null): ModelOption[] {
+  if (!chosen || models.some((m) => m.value === chosen)) return models
+  return [...models, { value: chosen, displayName: chosen, description: '', efforts: [...EFFORT_LEVELS] }]
+}
+
+/**
+ * The effort levels that fit a model. With Claude Code's default model every level is offered (Claude Code lowers one
+ * the model does not support). Empty: the model has no effort setting.
+ */
+export function effortsFor(models: ModelOption[], model: string | null): readonly EffortLevel[] {
+  if (!model) return EFFORT_LEVELS
+  return models.find((m) => m.value === model)?.efforts ?? EFFORT_LEVELS
+}
+
+/** A new model choice; an effort the new model does not support goes back to the default. */
+export function chooseModel(models: ModelOption[], current: ModelChoice, model: string | null): ModelChoice {
+  const effort = current.effort && effortsFor(models, model).includes(current.effort) ? current.effort : null
+  return { model, effort }
+}
 
 export const MODE_LABEL: Record<PermissionMode, string> = { default: 'Ask', acceptEdits: 'Accept edits', plan: 'Plan', auto: 'Auto' }
 

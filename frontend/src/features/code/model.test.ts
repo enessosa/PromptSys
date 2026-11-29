@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { resetIn, groupTools, toolCounts, answerOf, parseQuestions, cardMatches, cardMention, splitCardRefs, isPath, applyEvent, contextBar, formatTokens, emptyState, folderName, fromRecord, nextMode, replay, slashCommandsIn, slashMatches, summarizeResult, type CodeEvent } from './model.ts'
+import { resetIn, groupTools, toolCounts, answerOf, parseQuestions, cardMatches, cardMention, splitCardRefs, isPath, applyEvent, contextBar, formatTokens, emptyState, folderName, fromRecord, nextMode, replay, slashCommandsIn, slashMatches, summarizeResult, chooseModel, effortsFor, modelChoices, type CodeEvent } from './model.ts'
 
 const ev = (seq: number, type: string, rest: Record<string, unknown> = {}): CodeEvent => ({ seq, type, ...rest })
 
@@ -232,3 +232,33 @@ describe('groupTools', () => {
   })
 })
 
+
+describe('model choice', () => {
+  const models = [
+    { value: 'opus', displayName: 'Opus', description: '', efforts: ['low', 'high'] as const },
+    { value: 'haiku', displayName: 'Haiku', description: '', efforts: [] as const },
+  ].map((m) => ({ ...m, efforts: [...m.efforts] }))
+
+  it('offers all efforts for the default model and the listed ones otherwise', () => {
+    expect(effortsFor(models, null)).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+    expect(effortsFor(models, 'opus')).toEqual(['low', 'high'])
+    expect(effortsFor(models, 'haiku')).toEqual([])
+  })
+
+  it('keeps a fitting effort and resets one the new model does not support', () => {
+    expect(chooseModel(models, { model: null, effort: 'high' }, 'opus')).toEqual({ model: 'opus', effort: 'high' })
+    expect(chooseModel(models, { model: null, effort: 'max' }, 'opus')).toEqual({ model: 'opus', effort: null })
+    expect(chooseModel(models, { model: 'opus', effort: 'low' }, 'haiku')).toEqual({ model: 'haiku', effort: null })
+  })
+
+  it('adds a chosen model that is no longer listed', () => {
+    expect(modelChoices(models, 'opus')).toBe(models)
+    expect(modelChoices(models, 'old').map((m) => m.value)).toEqual(['opus', 'haiku', 'old'])
+  })
+
+  it('applies model_settings events and ignores unknown efforts', () => {
+    const s = replay([ev(1, 'model_settings', { model: 'opus', effort: 'high' })], emptyState())
+    expect(s.choice).toEqual({ model: 'opus', effort: 'high' })
+    expect(applyEvent(s, ev(2, 'model_settings', { model: null, effort: 'extreme' })).choice).toEqual({ model: null, effort: null })
+  })
+})

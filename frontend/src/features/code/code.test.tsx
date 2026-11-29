@@ -14,7 +14,7 @@ import { CodeSessionView } from './SessionView.tsx'
 
 const initial = useWorkspace.getState()
 const baseSettings = { defaultModel: null, ablationRuns: 3, baselineRuns: 3, ablationTemperature: 0.2, accentColor: null, codeAuth: 'local_login' }
-const session = (id: number, title: string, status = 'idle', permissionMode = 'default') => ({ id, title, projectPath: '/work/p', status, permissionMode, createdAt: '', updatedAt: '' })
+const session = (id: number, title: string, status = 'idle', permissionMode = 'default') => ({ id, title, projectPath: '/work/p', status, permissionMode, model: null, effort: null, createdAt: '', updatedAt: '' })
 const status = { 'GET /api/code/status': { body: { available: true, mode: 'claude_code', codeAuth: 'local_login' } } }
 const rec = (seq: number, type: string, payload: object) => ({ seq, type, payload, createdAt: '' })
 
@@ -126,7 +126,7 @@ describe('session list', () => {
 function sessionRoutes(events: ReturnType<typeof rec>[], live: string[] = [], extra: Record<string, never | object> = {}) {
   return {
     ...status,
-    'GET /api/code/sessions/1': { body: { session: session(1, 'Alpha'), slashCommands: ['save', 'plantuml'], events } },
+    'GET /api/code/sessions/1': { body: { session: session(1, 'Alpha'), slashCommands: ['save', 'plantuml'], models: [], events } },
     'GET /api/code/sessions/1/stream': { sse: live },
     'GET /api/code/sessions/1/cards': { body: [] },
     'GET /api/code/sessions/1/git': { body: { isGitRepo: true, branch: 'main', dirty: true } },
@@ -221,10 +221,10 @@ describe('session view', () => {
   it('does not carry a running state over when the view switches to another session', async () => {
     const { calls } = mockFetch({
       ...status,
-      'GET /api/code/sessions/1': { body: { session: session(1, 'Busy', 'running'), slashCommands: [], events: [rec(1, 'user', { text: 'work' }), rec(2, 'status', { status: 'running' })] } },
+      'GET /api/code/sessions/1': { body: { session: session(1, 'Busy', 'running'), slashCommands: [], models: [], events: [rec(1, 'user', { text: 'work' }), rec(2, 'status', { status: 'running' })] } },
       'GET /api/code/sessions/1/stream': { sse: [sseEvent('text', { seq: 3, text: 'still working' })] },
       'GET /api/code/sessions/1/cards': { body: [] },
-      'GET /api/code/sessions/2': { body: { session: session(2, 'Free'), slashCommands: [], events: [] } },
+      'GET /api/code/sessions/2': { body: { session: session(2, 'Free'), slashCommands: [], models: [], events: [] } },
       'GET /api/code/sessions/2/stream': { sse: [] },
       'GET /api/code/sessions/2/cards': { body: [] },
       'POST /api/code/sessions/2/messages': { status: 202, body: { accepted: true } },
@@ -367,6 +367,47 @@ describe('session view', () => {
     await user.keyboard('{Shift>}{Tab}{/Shift}')
     await waitFor(() => expect(select).toHaveValue('auto'))
     await waitFor(() => expect(calls.filter((c) => c.key === 'PATCH /api/code/sessions/1').pop()?.body).toEqual({ permissionMode: 'auto' }))
+  })
+
+  it('chooses model and effort, offers only the efforts of the chosen model and resets an unsupported effort', async () => {
+    const models = [
+      { value: 'opus', displayName: 'Opus', description: 'Most capable', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+      { value: 'haiku', displayName: 'Haiku', description: 'Fastest', efforts: [] },
+    ]
+    const routes = sessionRoutes([rec(1, 'init', { model: 'claude-opus-5-5', slashCommands: [] })], [], {
+      'PATCH /api/code/sessions/1': ({ body }: { body?: unknown }) => ({ body: { ...session(1, 'Alpha'), ...(body as object) } }),
+    })
+    const { calls } = mockFetch({ ...routes, 'GET /api/code/sessions/1': { body: { ...routes['GET /api/code/sessions/1'].body, models } } })
+    const user = userEvent.setup()
+    renderWithProviders(<CodeSessionView sessionId={1} />)
+    const model = await screen.findByRole('combobox', { name: 'Model' })
+    const patches = () => calls.filter((c) => c.key === 'PATCH /api/code/sessions/1').map((c) => c.body)
+    expect(model).toHaveValue('')
+    expect(model.closest('label')).toHaveAttribute('title', expect.stringContaining('Last turn: claude-opus-5-5'))
+    expect(within(model).getAllByRole('option').map((o) => o.textContent)).toEqual(['Default model', 'Opus', 'Haiku'])
+    const effort = screen.getByRole('combobox', { name: 'Effort' })
+    expect(within(effort).getAllByRole('option').map((o) => o.textContent)).toEqual(['Default effort', 'Low', 'Medium', 'High', 'Extra high', 'Max'])
+
+    await user.selectOptions(model, 'opus')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Effort' }), 'xhigh')
+    await waitFor(() => expect(patches()).toEqual([{ model: 'opus', effort: null }, { model: 'opus', effort: 'xhigh' }]))
+    expect(model).toHaveValue('opus')
+    expect(model.closest('label')).toHaveAttribute('data-active')
+    expect(screen.getByRole('combobox', { name: 'Effort' })).toHaveValue('xhigh')
+
+    // Haiku has no effort setting: the effort goes back to the default and its select disappears.
+    await user.selectOptions(model, 'haiku')
+    await waitFor(() => expect(patches().pop()).toEqual({ model: 'haiku', effort: null }))
+    expect(screen.queryByRole('combobox', { name: 'Effort' })).toBeNull()
+  })
+
+  it('shows a model choice from a model_settings event', async () => {
+    mockFetch(sessionRoutes([rec(1, 'model_settings', { model: 'gone-model', effort: 'max' })]))
+    renderWithProviders(<CodeSessionView sessionId={1} />)
+    const model = await screen.findByRole('combobox', { name: 'Model' })
+    // A model that Claude Code no longer lists still shows as chosen.
+    expect(model).toHaveValue('gone-model')
+    expect(screen.getByRole('combobox', { name: 'Effort' })).toHaveValue('max')
   })
 
   it('shows the status line: model, folder, branch with dirty flag, context and mode', async () => {
@@ -606,7 +647,7 @@ describe('session view', () => {
   it('shows the reason when Claude Code is unavailable', async () => {
     mockFetch({
       'GET /api/code/status': { body: { available: false, reason: 'Claude Code is not installed', mode: 'claude_code', codeAuth: 'local_login' } },
-      'GET /api/code/sessions/1': { body: { session: session(1, 'Alpha'), slashCommands: [], events: [] } },
+      'GET /api/code/sessions/1': { body: { session: session(1, 'Alpha'), slashCommands: [], models: [], events: [] } },
       'GET /api/code/sessions/1/stream': { sse: [] },
     })
     renderWithProviders(<CodeSessionView sessionId={1} />)
