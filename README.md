@@ -2,7 +2,21 @@
 
 **See, negotiate and verify the context behind every AI answer.**
 
-> **Status:** Working prototype (semester project). API mode with chat, cards, ablation, derived rules, replays and branch view; Agent mode for coding sessions; desktop app for macOS, Windows and Linux.
+> **Status:** Discontinued. Working prototype (semester project), frozen at tag `v0.2.0`. API mode with chat, cards, ablation, derived rules, replays and branch view; Agent mode for coding sessions with Claude Code and Codex; desktop app for macOS, Windows and Linux. See [Why this project stopped](#why-this-project-stopped).
+
+---
+
+## Why this project stopped
+
+PromptSys was built on the idea that more visibility and more control over the context lead to better results. In daily use, the opposite turned out to be true. I kept opening a plain terminal session instead of PromptSys, simply because it was simpler.
+
+- **I never used the cards.** Negotiating, confirming and correcting context felt like micromanagement, not help.
+- **Control has a running cost.** The binding cards were sent with every message. That is a permanent insurance payment against a misunderstanding that happens maybe once every two weeks. Accepting that occasional misunderstanding is cheaper.
+- **Every option has to be learned, maintained and paid for.** A feature that is rarely used still costs attention, tokens and code.
+
+**Lesson learned:** Adding more options or more control sometimes costs more than it enables.
+
+The follow-up project, **SimpleTerminals**, takes the opposite approach. It runs the real Claude Code and Codex terminals unchanged and adds only what costs nothing in tokens: an overview of projects and sessions, passive status (context and plan limits) and notifications.
 
 ---
 
