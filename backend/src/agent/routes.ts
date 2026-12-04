@@ -4,15 +4,22 @@ import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
 import { idSchema, parse, parseBody } from '../common/validation.ts'
 import { createSettingsRepository, requireMode } from '../settings/index.ts'
-import type { AgentRunner } from './runner.ts'
-import { IMAGE_TYPES, PERMISSION_MODES } from './runner.ts'
-import { createAgentService, type AgentService } from './service.ts'
+import { handleMcp } from './mcp.ts'
+import { IMAGE_TYPES, PERMISSION_MODES, PROVIDERS } from './runner.ts'
+import { createAgentService, type AgentRunners, type AgentService, type AgentServiceOptions } from './service.ts'
 
 const PING_INTERVAL_MS = 15_000
 
-const createSessionSchema = z.object({ projectPath: z.string().trim().min(1).max(1000), title: z.string().trim().min(1).max(200).optional() })
+const modelSchema = z.string().trim().min(1).max(200).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:/[\]-]*$/, 'Invalid model identifier').nullable()
+
+const createSessionSchema = z.object({
+  projectPath: z.string().trim().min(1).max(1000),
+  title: z.string().trim().min(1).max(200).optional(),
+  provider: z.enum(PROVIDERS).optional(),
+  model: modelSchema.optional(),
+})
 const updateSchema = z
-  .object({ title: z.string().trim().min(1).max(200), permissionMode: z.enum(PERMISSION_MODES) })
+  .object({ title: z.string().trim().min(1).max(200), permissionMode: z.enum(PERMISSION_MODES), model: modelSchema })
   .partial()
   .strict()
   .refine((v) => Object.keys(v).length > 0, 'At least one field is required')
@@ -44,34 +51,58 @@ const reviewSchema = z
   .refine((v) => Object.keys(v).length > 0, 'At least one field is required')
 
 /** Agent sessions (mounted under `/api`). All routes except `/code/status` need the setting `mode = claude_code`. */
-export function agentRoutes(db: DatabaseSync, runner: AgentRunner, service: AgentService = createAgentService(db, runner)): Hono {
+export function agentRoutes(db: DatabaseSync, runners: AgentRunners, options: AgentServiceOptions = {}, service: AgentService = createAgentService(db, runners, options)): Hono {
   const settings = createSettingsRepository(db)
   const routes = new Hono()
   const idParam = (c: { req: { param(name: string): string } }, name = 'id') => parse(idSchema, c.req.param(name))
 
   routes.get('/code/status', async (c) => {
     const { mode, codeAuth } = settings.get()
-    const { ok, reason } = await service.status()
-    return c.json({ available: ok, ...(reason ? { reason } : {}), mode, codeAuth })
+    const providers = await service.status()
+    // Agent mode works when at least one agent is installed; `reason` explains why none is.
+    const available = providers.claude.ok || providers.codex.ok
+    const reason = available ? undefined : [providers.claude.reason, providers.codex.reason].filter(Boolean).join(' ')
+    return c.json({ available, ...(reason ? { reason } : {}), providers, mode, codeAuth })
   })
+
+  // The card tools for Codex (MCP over HTTP). The bearer token names the session and is valid while its turn runs.
+  routes.post('/code/mcp', async (c) => {
+    const token = /^Bearer\s+(\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1]
+    const tools = token ? service.cardToolsForToken(token) : null
+    if (!tools) return c.json({ error: { code: 'unauthorized', message: 'Unknown or expired token' } }, 401)
+    let body: unknown
+    try {
+      body = await c.req.json()
+    } catch {
+      return c.json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400)
+    }
+    const answer = await handleMcp(body, tools)
+    return answer === null ? c.body(null, 202) : c.json(answer)
+  })
+  // No server-sent stream: the endpoint only answers POSTs.
+  routes.get('/code/mcp', (c) => c.body(null, 405))
 
   routes.use('/code/*', async (_c, next) => {
     requireMode(db, 'claude_code') // `/code/status` is registered above and answers first
     await next()
   })
 
-  routes.get('/code/plan-usage', (c) => c.json(service.planUsage()))
+  routes.get('/code/models/:provider', async (c) => c.json(await service.models(parse(z.enum(PROVIDERS), c.req.param('provider')))))
+  routes.get('/code/plan-usage', (c) => c.json(service.planUsage('claude')))
+  routes.get('/code/plan-usage/:provider', (c) => c.json(service.planUsage(parse(z.enum(PROVIDERS), c.req.param('provider')))))
   routes.get('/code/sessions', (c) => c.json(service.list()))
   routes.post('/code/sessions', async (c) => c.json(await service.create(await parseBody(c, createSessionSchema)), 201))
   routes.get('/code/sessions/:id', async (c) => c.json(await service.get(idParam(c))))
   routes.patch('/code/sessions/:id', async (c) => {
     const id = idParam(c)
-    const { title, permissionMode } = await parseBody(c, updateSchema)
+    const { title, permissionMode, model } = await parseBody(c, updateSchema)
     if (title !== undefined) service.rename(id, title)
     if (permissionMode !== undefined) service.setPermissionMode(id, permissionMode)
-    return c.json((await service.get(id)).session)
+    if (model !== undefined) service.setModel(id, model)
+    return c.json(service.session(id))
   })
   routes.post('/code/sessions/:id/reset', async (c) => c.json(await service.reset(idParam(c))))
+  routes.get('/code/sessions/:id/usage', (c) => c.json(service.usage(idParam(c))))
   routes.get('/code/sessions/:id/git', async (c) => c.json(await service.git(idParam(c))))
   routes.get('/code/sessions/:id/changes', async (c) => c.json(await service.changes(idParam(c))))
   routes.delete('/code/sessions/:id', async (c) => {

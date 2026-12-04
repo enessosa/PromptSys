@@ -4,12 +4,11 @@ import { createSdkMcpServer, query, tool, type CanUseTool, type HookCallback, ty
 import { existsSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { z } from 'zod'
 import { LINK_KINDS } from '../card/schema.ts'
+import { CARD_TOOL_SPECS, MCP_SERVER, callCardTool } from './cardTools.ts'
 import type { AgentEvent, AgentRunner, CardTools, ImageInput, PermissionMode, PlanWindow, TurnInput } from './runner.ts'
 
 const SUMMARY_LIMIT = 2000
-const MCP_SERVER = 'promptsys'
 
 /** Tools that cannot change anything: they run without asking. The own card tools are allowed too. */
 const READ_ONLY_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'TodoWrite'])
@@ -140,15 +139,18 @@ The title is a noun or noun phrase naming the term, never an activity or a sente
 understood in this project, in a few sentences, including assumptions you make about it.
 Never record what you did, what you ran, task progress, results of commands or that something worked
 (not "Ran /fetch-save successfully", "Updated the README", "Understanding of the task").
-Record a card only when you learned something lasting about a term; most turns need no card. Before recording, check whether a card
-for the same term exists: search with find_cards first. Connect related terms with link_cards (kinds: ${LINK_KINDS.join(', ')}).
+Record a card only when you learned something lasting about a term; most turns need no card. record_card reuses an existing card
+with the same title and never duplicates it, so do not search first; use find_cards only when you need a card's number or the
+existing folders. Each tool step re-reads the whole conversation: call the card tools in the same step as other tool calls or
+together in one step at the end, never one card per step. Connect related terms with link_cards (kinds: ${LINK_KINDS.join(', ')}).
 Put each card in a fitting folder (record_card "folder", relative to the project's card folder, lowercase, e.g. "backend/api",
 "frontend", "docs", "concepts", "tools"): reuse the folders that find_cards shows before inventing new ones, and follow folder
-conventions from the project's instructions (CLAUDE.md) when they name any.
+conventions from the project's instructions (CLAUDE.md, AGENTS.md) when they name any.
 When you mention a card to the user, write its number as [cN] (e.g. [c15]); PromptSys shows it as a link.
 The user may reference cards in a message as [cN]; their content then arrives in <promptsys-cards> under "Referenced by the user".
 The user reviews the cards. Cards the user confirmed or corrected arrive at the start of a prompt inside <promptsys-cards> ... </promptsys-cards>
-as "[cN] title: body"; treat them as binding and link new cards to them by their number N when they relate. Terms the user rejected are
+as "[cN] title: body"; treat them as binding and link new cards to them by their number N when they relate. The full list comes
+once; later prompts carry only changes to it (new or edited cards, cards no longer binding), and the earlier list stays valid. Terms the user rejected are
 listed there too: do not record them again.`
 
 /** What the agent reads when the user says no. */
@@ -180,6 +182,7 @@ function resultText(content: unknown): string {
  */
 export function mapSdkMessage(message: SDKMessage): AgentEvent[] {
   if (message.type === 'system') {
+    if (message.subtype === 'compact_boundary') return [{ type: 'compacted' }]
     if (message.subtype !== 'init') return []
     return [{ type: 'init', sdkSessionId: message.session_id, model: message.model, slashCommands: message.slash_commands }]
   }
@@ -215,56 +218,9 @@ export function mapSdkMessage(message: SDKMessage): AgentEvent[] {
 }
 
 function cardServer(cardTools: CardTools) {
-  const kind = z.enum(LINK_KINDS).optional()
-  const text = (value: string, isError = false) => ({ content: [{ type: 'text' as const, text: value }], ...(isError ? { isError: true } : {}) })
-  const fail = (err: unknown) => text(err instanceof Error ? err.message : String(err), true)
   return createSdkMcpServer({
     name: MCP_SERVER,
-    tools: [
-      tool(
-        'record_card',
-        'Record a glossary card for a project term or resource (title = noun phrase, body = what it is and how it is understood here). Never for actions, progress or results. Optionally link it to existing cards (by number).',
-        {
-          title: z.string().min(1).max(200),
-          body: z.string().max(20_000),
-          folder: z.string().max(200).optional(),
-          linkTo: z.array(z.object({ cardId: z.number().int().positive(), kind, label: z.string().max(200).optional() })).max(20).optional(),
-        },
-        async (args) => {
-          try {
-            const id = await cardTools.recordCard(args)
-            return text(`Recorded card c${id}`)
-          } catch (err) {
-            return fail(err)
-          }
-        },
-      ),
-      tool(
-        'find_cards',
-        'Search the PromptSys card library by text (title or body); without a query, list the cards of this project with their folders. Use it before record_card to avoid duplicates and to pick a folder.',
-        { query: z.string().max(200).optional() },
-        async (args) => {
-          try {
-            return text(await cardTools.findCards(args))
-          } catch (err) {
-            return fail(err)
-          }
-        },
-      ),
-      tool(
-        'link_cards',
-        'Link two existing cards (by number).',
-        { sourceId: z.number().int().positive(), targetId: z.number().int().positive(), kind, label: z.string().max(200).optional() },
-        async (args) => {
-          try {
-            await cardTools.linkCards(args)
-            return text(`Linked c${args.sourceId} and c${args.targetId}`)
-          } catch (err) {
-            return fail(err)
-          }
-        },
-      ),
-    ],
+    tools: CARD_TOOL_SPECS.map((spec) => tool(spec.name, spec.description, spec.shape, (args) => callCardTool(cardTools, spec.name, args))),
   })
 }
 
@@ -301,7 +257,7 @@ export function createSdkRunner(): AgentRunner {
       if (typeof query !== 'function') return { ok: false, reason: 'The Claude Agent SDK could not be loaded.' }
       return findClaudeExecutable() ? { ok: true } : { ok: false, reason: CLAUDE_NOT_INSTALLED }
     },
-    async probe({ cwd, env }) {
+    async probe({ cwd, env, modelsOnly = false }) {
       // Start Claude Code with an input stream that never sends a prompt: no request, no usage. SessionStart hooks run at
       // startup; their `systemMessage` is what the terminal shows the user.
       const controller = new AbortController()
@@ -313,8 +269,14 @@ export function createSdkRunner(): AgentRunner {
       const claudePath = requireClaude(env)
       const run = query({
         prompt: idle,
-        options: { cwd, env, abortController: controller, settingSources: ['user', 'project'], pathToClaudeCodeExecutable: claudePath },
+        options: {
+          cwd, env, abortController: controller, pathToClaudeCodeExecutable: claudePath,
+          settingSources: modelsOnly ? ['user'] : ['user', 'project'],
+          // Opening a model picker has no project session to initialize.
+          ...(modelsOnly ? { persistSession: false, settings: { disableAllHooks: true } } : {}),
+        },
       })
+      const timeout = setTimeout(() => controller.abort(), 10_000)
       const notices: string[] = []
       // Keep reading until the probe ends: leaving the loop early would close the query before the commands arrive.
       let hooksFinished: () => void = () => undefined
@@ -332,11 +294,15 @@ export function createSdkRunner(): AgentRunner {
         }
       })().catch(() => undefined)
       try {
-        const commands = (await run.supportedCommands()).map((command) => command.name)
+        const [commands, models] = await Promise.all([
+          modelsOnly ? [] : run.supportedCommands().then((items) => items.map((command) => command.name)).catch(() => []),
+          run.supportedModels().then((items) => items.map(({ value, displayName, description }) => ({ id: value, label: displayName, description }))).catch(() => []),
+        ])
         // Give the startup hooks a moment; most finish within a few hundred milliseconds.
-        await Promise.race([hooksDone, new Promise((resolve) => setTimeout(resolve, 1500))])
-        return { commands, notices }
+        if (!modelsOnly) await Promise.race([hooksDone, new Promise((resolve) => setTimeout(resolve, 1500))])
+        return { commands, notices, models }
       } finally {
+        clearTimeout(timeout)
         controller.abort()
         run.close()
       }
@@ -375,6 +341,7 @@ export function createSdkRunner(): AgentRunner {
         prompt: images.length > 0 ? promptWithImages(input.prompt, images, finished) : input.prompt,
         options: {
           cwd: input.cwd,
+          ...(input.model ? { model: input.model } : {}),
           ...(input.resume ? { resume: input.resume } : {}),
           env: input.env,
           pathToClaudeCodeExecutable: claudePath,

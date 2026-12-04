@@ -7,12 +7,13 @@ import { migrate, openDatabase } from '../db/index.ts'
 import { createTestApp } from '../testing.ts'
 import { createFakeRunner } from './fake.ts'
 import type { AgentRunner } from './runner.ts'
+import { agentRoutes } from './routes.ts'
 import { cardFolder, cardRoot, resetStaleSessions } from './service.ts'
 
 const projectDir = () => mkdtempSync(join(tmpdir(), 'promptsys-project-'))
 
-function setup(runner?: AgentRunner) {
-  const { app, db } = createTestApp(undefined, undefined, runner)
+function setup(runner?: AgentRunner, codexRunner?: AgentRunner) {
+  const { app, db } = createTestApp(undefined, undefined, runner, codexRunner)
   const send = async (method: string, path: string, body?: unknown) => {
     const res = await app.request(`/api${path}`, {
       method,
@@ -46,13 +47,24 @@ describe('migration 0005', () => {
     db.exec("INSERT INTO cards (title, body, kind) VALUES ('old', '', 'note')")
     db.exec('DROP INDEX idx_cards_code_session; ALTER TABLE cards DROP COLUMN code_session_id; ALTER TABLE cards DROP COLUMN origin; ALTER TABLE cards DROP COLUMN review_status')
     db.exec('DROP TABLE code_images; DROP TABLE code_events; DROP TABLE code_sessions; DELETE FROM schema_migrations WHERE version >= 5')
-    expect(migrate(db)).toEqual(['0005_code_mode.sql', '0006_code_permission_mode.sql', '0007_code_images.sql'])
+    expect(migrate(db)).toEqual(['0005_code_mode.sql', '0006_code_permission_mode.sql', '0007_code_images.sql', '0008_code_provider.sql', '0009_code_model.sql', '0010_code_cards_sent.sql'])
     expect(db.prepare('SELECT title, origin, review_status, code_session_id FROM cards').all()).toEqual([
       { title: 'old', origin: null, review_status: null, code_session_id: null },
     ])
     db.exec("INSERT INTO code_sessions (title, project_path) VALUES ('s', '/x')")
+    expect(db.prepare('SELECT model FROM code_sessions').get()).toEqual({ model: null })
     expect(() => db.exec("UPDATE cards SET review_status = 'bogus'")).toThrow()
   })
+})
+
+it('migrates existing provider sessions to their agent default', () => {
+  const db = openDatabase(':memory:')
+  migrate(db)
+  db.exec('ALTER TABLE code_sessions DROP COLUMN model; DELETE FROM schema_migrations WHERE version = 9')
+  db.exec("INSERT INTO code_sessions (title, project_path, provider) VALUES ('Old session', '/p', 'codex')")
+  expect(migrate(db)).toEqual(['0009_code_model.sql'])
+  expect(db.prepare('SELECT provider, model FROM code_sessions').get()).toEqual({ provider: 'codex', model: null })
+  db.close()
 })
 
 describe('settings and gating', () => {
@@ -65,7 +77,7 @@ describe('settings and gating', () => {
 
   it('answers /code/status in both modes, the other code routes only in claude_code mode', async () => {
     const { send, codeMode } = setup()
-    expect((await send('GET', '/code/status')).body).toEqual({ available: true, mode: 'api', codeAuth: 'local_login' })
+    expect((await send('GET', '/code/status')).body).toEqual({ available: true, providers: { claude: { ok: true }, codex: { ok: true } }, mode: 'api', codeAuth: 'local_login' })
     for (const [method, path] of [['GET', '/code/sessions'], ['POST', '/code/sessions'], ['GET', '/code/sessions/1'], ['PATCH', '/code/cards/1']]) {
       const res = await send(method, path, method === 'GET' ? undefined : {})
       expect(res.status, path).toBe(409)
@@ -407,8 +419,12 @@ describe('turns with the fake agent', () => {
         throw new Error('spawn failed')
       },
     }
-    const { send, codeMode, session, waitFor, events } = setup(failing)
-    expect((await send('GET', '/code/status')).body).toMatchObject({ available: false, reason: 'no cli' })
+    const { send, codeMode, session, waitFor, events } = setup(failing, { ...failing, available: async () => ({ ok: false, reason: 'no codex' }) })
+    expect((await send('GET', '/code/status')).body).toMatchObject({
+      available: false,
+      reason: 'no cli no codex',
+      providers: { claude: { ok: false, reason: 'no cli' }, codex: { ok: false, reason: 'no codex' } },
+    })
     await codeMode()
     const s = await session()
     await send('POST', `/code/sessions/${s.id}/messages`, { text: 'hi' })
@@ -460,6 +476,38 @@ describe('card review and binding', () => {
     expect((await send('GET', `/cards/${card.id}`)).body).toMatchObject({ reviewStatus: 'rejected' })
   })
 
+  it('sends the whole card list again after a compaction', async () => {
+    const prompts: string[] = []
+    let compact = false
+    const base = createFakeRunner()
+    const spy: AgentRunner = {
+      available: base.available,
+      async *runTurn(input) {
+        prompts.push(input.prompt)
+        for await (const event of base.runTurn(input)) {
+          yield event
+          if (event.type === 'init' && compact) yield { type: 'compacted' }
+        }
+      },
+    }
+    const { send, s, card, waitFor, events } = await withCard(setup(spy))
+    await send('PATCH', `/code/cards/${card.id}`, { reviewStatus: 'confirmed' })
+    await send('POST', `/code/sessions/${s.id}/messages`, { text: 'a' })
+    await waitFor(s.id, 'idle')
+    await send('POST', `/code/sessions/${s.id}/messages`, { text: 'b' })
+    await waitFor(s.id, 'idle')
+    expect(prompts[2]).toBe('b')
+    compact = true
+    await send('POST', `/code/sessions/${s.id}/messages`, { text: '/compact' })
+    await waitFor(s.id, 'idle')
+    compact = false
+    await send('POST', `/code/sessions/${s.id}/messages`, { text: 'c' })
+    await waitFor(s.id, 'idle')
+    expect(prompts[4]).toBe(`<promptsys-cards>\n[c${card.id}] ${card.title}: ${card.body}\n</promptsys-cards>\n\nc`)
+    // The compaction itself is not stored as an event.
+    expect((await events(s.id)).some((e) => e.type === 'compacted')).toBe(false)
+  })
+
   it('prepends only confirmed and corrected cards of the same project to the prompt', async () => {
     const prompts: string[] = []
     const base = createFakeRunner()
@@ -471,36 +519,53 @@ describe('card review and binding', () => {
     await waitFor(s.id, 'idle')
     expect(prompts[1]).toBe('second task')
 
+    const CHANGES = 'Changes to the binding cards since the last list (the others still apply):'
     await send('PATCH', `/code/cards/${card.id}`, { reviewStatus: 'confirmed' })
     await send('POST', `/code/sessions/${s.id}/messages`, { text: 'third task' })
     await waitFor(s.id, 'idle')
-    expect(prompts[2]).toBe(`<promptsys-cards>\n[c${card.id}] ${card.title}: ${card.body}\n</promptsys-cards>\n\nthird task`)
+    expect(prompts[2]).toBe(`<promptsys-cards>\n${CHANGES}\n[c${card.id}] ${card.title}: ${card.body}\n</promptsys-cards>\n\nthird task`)
+
+    // The conversation holds the card now: the next prompt does not repeat it.
+    await send('POST', `/code/sessions/${s.id}/messages`, { text: 'again' })
+    await waitFor(s.id, 'idle')
+    expect(prompts[3]).toBe('again')
 
     // Slash commands stay first: no injection.
     await send('POST', `/code/sessions/${s.id}/messages`, { text: '/save now' })
     await waitFor(s.id, 'idle')
-    expect(prompts[3]).toBe('/save now')
+    expect(prompts[4]).toBe('/save now')
 
     // The event log keeps what the user typed, not the card block.
     const events = (await send('GET', `/code/sessions/${s.id}`)).body.events.filter((e: { type: string }) => e.type === 'user')
-    expect(events.map((e: { payload: { text: string } }) => e.payload.text)).toEqual(['first task', 'second task', 'third task', '/save now'])
+    expect(events.map((e: { payload: { text: string } }) => e.payload.text)).toEqual(['first task', 'second task', 'third task', 'again', '/save now'])
 
-    // A corrected card is injected with its new text; a rejected one only by its title, so the agent does not record it again.
+    // A corrected card is sent again with its new text; a rejected one leaves the list and only its title stays, so the agent
+    // does not record it again.
     await send('PATCH', `/code/cards/${card.id}`, { body: 'Corrected body' })
     await send('POST', `/code/sessions/${s.id}/messages`, { text: 'fourth' })
     await waitFor(s.id, 'idle')
-    expect(prompts[4]).toContain(`[c${card.id}] ${card.title}: Corrected body`)
+    expect(prompts[5]).toBe(`<promptsys-cards>\n${CHANGES}\n[c${card.id}] ${card.title}: Corrected body\n</promptsys-cards>\n\nfourth`)
     await send('PATCH', `/code/cards/${card.id}`, { reviewStatus: 'rejected' })
     await send('POST', `/code/sessions/${s.id}/messages`, { text: 'fifth' })
     await waitFor(s.id, 'idle')
-    expect(prompts[5]).toBe(`<promptsys-cards>\nRejected by the user, do not record again: ${card.title}\n</promptsys-cards>\n\nfifth`)
+    expect(prompts[6]).toBe(`<promptsys-cards>\n${CHANGES}\nNo longer binding: c${card.id}\nRejected by the user, do not record again: ${card.title}\n</promptsys-cards>\n\nfifth`)
+
+    // After "Clear chat" the new conversation gets the whole list once, without the "changes" header.
+    await send('PATCH', `/code/cards/${card.id}`, { reviewStatus: 'confirmed' })
+    await send('POST', `/code/sessions/${s.id}/reset`)
+    await send('POST', `/code/sessions/${s.id}/messages`, { text: 'fresh' })
+    await waitFor(s.id, 'idle')
+    expect(prompts[7]).toBe(`<promptsys-cards>\n[c${card.id}] ${card.title}: Corrected body\n</promptsys-cards>\n\nfresh`)
+    await send('POST', `/code/sessions/${s.id}/messages`, { text: 'fresh again' })
+    await waitFor(s.id, 'idle')
+    expect(prompts[8]).toBe('fresh again')
 
     // Another project path gets nothing.
     await send('PATCH', `/code/cards/${card.id}`, { reviewStatus: 'confirmed' })
     const other = await ctx.session(projectDir())
     await send('POST', `/code/sessions/${other.id}/messages`, { text: 'other project' })
     await waitFor(other.id, 'idle')
-    expect(prompts[6]).toBe('other project')
+    expect(prompts[9]).toBe('other project')
     expect(dir).not.toBe('')
   })
 })
@@ -737,5 +802,173 @@ describe('cardFolder', () => {
     expect(cardFolder('/x/p', '../..//a:b')).toBe('p/a-b')
     expect(cardFolder('/x/OpenRole', 'OpenRole')).toBe('OpenRole')
     expect(cardFolder('/x/OpenRole', 'openrole/api')).toBe('OpenRole/api')
+  })
+})
+
+describe('providers', () => {
+  /** A runner that only says which one it is. */
+  const named = (name: string, ok = true): AgentRunner => ({
+    available: async () => (ok ? { ok: true } : { ok: false, reason: `${name} missing` }),
+    async *runTurn(input) {
+      yield { type: 'init', sdkSessionId: `${name}-thread`, slashCommands: [] }
+      yield { type: 'text', text: `${name}: ${input.prompt}` }
+    },
+  })
+
+  it('discovers Claude models before creation and falls back when probing fails', async () => {
+    const models = [{ id: 'opus', label: 'Opus', description: 'From the SDK' }]
+    const runner = { ...createFakeRunner(), probe: async () => ({ commands: [], notices: [], models }) }
+    const app = setup(runner)
+    await app.codeMode()
+    expect((await app.send('GET', '/code/models/claude')).body).toEqual(models)
+    expect((await app.send('GET', '/code/models/other')).status).toBe(400)
+
+    const offline = setup({ ...runner, probe: async () => { throw new Error('offline') } })
+    await offline.codeMode()
+    expect((await offline.send('GET', '/code/models/claude')).body.map((m: { id: string }) => m.id)).toEqual(['default', 'sonnet', 'opus', 'haiku'])
+  })
+
+  it('validates model changes and uses the new model on the next queued turn', async () => {
+    const started: (string | undefined)[] = []
+    const fake = createFakeRunner()
+    const { send, codeMode, waitFor } = setup({
+      ...fake,
+      async *runTurn(input) {
+        started.push(input.model)
+        yield* fake.runTurn(input)
+      },
+    })
+    await codeMode()
+    const created = await send('POST', '/code/sessions', { projectPath: projectDir(), model: 'opus' })
+    expect(created.body.model).toBe('opus')
+    const path = `/code/sessions/${created.body.id}`
+    await send('POST', `${path}/messages`, { text: 'edit' })
+    const waiting = await waitFor(created.body.id, 'waiting_approval')
+    await send('POST', `${path}/messages`, { text: 'queued' })
+    for (const model of ['', '   ', true, '--bad', 'x'.repeat(201)]) {
+      expect((await send('PATCH', path, { model })).status).toBe(400)
+    }
+    expect((await send('PATCH', path, { model: 'sonnet' })).body.model).toBe('sonnet')
+    expect(started).toEqual(['opus'])
+    const approvalId = waiting.events.find((e: { type: string }) => e.type === 'approval_request').payload.approvalId
+    await send('POST', `${path}/approvals/${approvalId}`, { allow: true })
+    await waitFor(created.body.id, 'idle')
+    expect(started).toEqual(['opus', 'sonnet'])
+    expect((await send('PATCH', path, { model: null })).body.model).toBeNull()
+    await send('POST', `${path}/messages`, { text: 'default' })
+    await waitFor(created.body.id, 'idle')
+    expect(started.at(-1)).toBeUndefined()
+  })
+
+  it('runs a session on the agent chosen at creation; Claude is the default', async () => {
+    const { send, codeMode, waitFor, events } = setup(named('claude'), named('codex'))
+    await codeMode()
+    const claude = (await send('POST', '/code/sessions', { projectPath: projectDir() })).body
+    const codex = (await send('POST', '/code/sessions', { projectPath: projectDir(), provider: 'codex' })).body
+    expect([claude.provider, codex.provider]).toEqual(['claude', 'codex'])
+    // Both run at the same time.
+    await send('POST', `/code/sessions/${claude.id}/messages`, { text: 'a' })
+    await send('POST', `/code/sessions/${codex.id}/messages`, { text: 'b' })
+    await waitFor(claude.id, 'idle')
+    await waitFor(codex.id, 'idle')
+    expect((await events(claude.id)).find((e) => e.type === 'text')?.payload.text).toBe('claude: a')
+    expect((await events(codex.id)).find((e) => e.type === 'text')?.payload.text).toBe('codex: b')
+    expect((await send('POST', '/code/sessions', { projectPath: projectDir(), provider: 'gemini' })).status).toBe(400)
+  })
+
+  it('keeps the plan limits of each agent apart', async () => {
+    const codex: AgentRunner = {
+      available: async () => ({ ok: true }),
+      async *runTurn() {
+        yield { type: 'init', sdkSessionId: 'th', slashCommands: [] }
+        yield { type: 'usage', input: 2, output: 5, cacheRead: 3, cacheCreation: 0, reasoningOutput: 4 }
+        yield { type: 'context', percentage: 10, totalTokens: 10, maxTokens: 100 }
+        yield { type: 'plan_usage', provider: 'codex', fiveHour: { utilization: 7, resetsAt: null }, subscriptionType: 'plus' }
+      },
+    }
+    const { send, codeMode, waitFor } = setup(undefined, codex)
+    await codeMode()
+    const a = (await send('POST', '/code/sessions', { projectPath: projectDir() })).body
+    const b = (await send('POST', '/code/sessions', { projectPath: projectDir(), provider: 'codex' })).body
+    await send('POST', `/code/sessions/${a.id}/messages`, { text: 'x' })
+    await waitFor(a.id, 'idle')
+    await send('POST', `/code/sessions/${b.id}/messages`, { text: 'y' })
+    await waitFor(b.id, 'idle')
+    expect((await send('GET', '/code/plan-usage')).body).toMatchObject({ subscriptionType: 'max', fiveHour: { utilization: 34 } })
+    expect((await send('GET', '/code/plan-usage/codex')).body).toMatchObject({ provider: 'codex', subscriptionType: 'plus', fiveHour: { utilization: 7 } })
+    await send('POST', `/code/sessions/${b.id}/messages`, { text: 'next' })
+    await waitFor(b.id, 'idle')
+    expect((await send('GET', `/code/sessions/${b.id}/usage`)).body).toEqual({
+      title: b.title,
+      tokens: { input: 4, output: 10, cacheRead: 6, cacheCreation: 0, reasoningOutput: 8 },
+      context: { percentage: 10, totalTokens: 10, maxTokens: 100 },
+    })
+    expect((await send('GET', '/code/plan-usage/x')).status).toBe(400)
+  })
+
+  it('is available when one agent is installed', async () => {
+    const { send } = setup(named('claude', false), named('codex'))
+    expect((await send('GET', '/code/status')).body).toMatchObject({ available: true, providers: { claude: { ok: false, reason: 'claude missing' }, codex: { ok: true } } })
+  })
+})
+
+describe('card tools over MCP (Codex)', () => {
+  function mcpSetup() {
+    const db = openDatabase(':memory:')
+    migrate(db)
+    db.prepare("INSERT INTO settings (key, value) VALUES ('mode', '\"claude_code\"') ON CONFLICT(key) DO UPDATE SET value = excluded.value").run()
+    let release: () => void = () => undefined
+    let token = ''
+    // A Codex stand-in that keeps its turn open until the test has used the token.
+    const codex: AgentRunner = {
+      available: async () => ({ ok: true }),
+      async *runTurn(input) {
+        token = input.cardServer?.token ?? ''
+        yield { type: 'init', sdkSessionId: 't', slashCommands: [] }
+        await new Promise<void>((resolve) => (release = resolve))
+      },
+    }
+    const routes = agentRoutes(db, { claude: createFakeRunner(), codex }, { cardServerUrl: 'http://127.0.0.1:1/api/code/mcp' })
+    const call = async (body: unknown, auth = `Bearer ${token}`) => {
+      const res = await routes.request('/code/mcp', { method: 'POST', headers: { 'content-type': 'application/json', authorization: auth }, body: JSON.stringify(body) })
+      const text = await res.text()
+      return { status: res.status, body: text ? JSON.parse(text) : undefined }
+    }
+    const start = async () => {
+      const created = await routes.request('/code/sessions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ projectPath: projectDir(), provider: 'codex' }) })
+      const session = (await created.json()) as { id: number }
+      await routes.request(`/code/sessions/${session.id}/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: 'go' }) })
+      for (let i = 0; i < 100 && !token; i++) await new Promise((r) => setTimeout(r, 5))
+      return session
+    }
+    return { db, call, start, release: () => release(), token: () => token }
+  }
+
+  it('lets the running turn record and find cards with its token, and refuses other tokens', async () => {
+    const { db, call, start, release } = mcpSetup()
+    const session = await start()
+    expect((await call({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })).body.result.serverInfo.name).toBe('promptsys')
+    expect((await call({ jsonrpc: '2.0', method: 'notifications/initialized' })).status).toBe(202)
+    const tools = (await call({ jsonrpc: '2.0', id: 2, method: 'tools/list' })).body.result.tools
+    expect(tools.map((t: { name: string }) => t.name)).toEqual(['record_card', 'find_cards', 'link_cards'])
+    expect(tools[0].inputSchema.required).toEqual(['title', 'body'])
+    const recorded = await call({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'record_card', arguments: { title: 'Codex', body: 'The second agent.' } } })
+    expect(recorded.body.result.content[0].text).toMatch(/^Recorded card c\d+$/)
+    expect(db.prepare('SELECT title, origin, code_session_id FROM cards').get()).toEqual({ title: 'Codex', origin: 'agent', code_session_id: session.id })
+    const invalid = await call({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'record_card', arguments: { body: 1 } } })
+    expect(invalid.body.result).toMatchObject({ isError: true })
+    expect((await call({ jsonrpc: '2.0', id: 5, method: 'nope' })).body.error.code).toBe(-32601)
+    expect((await call({ jsonrpc: '2.0', id: 6, method: 'tools/list' }, 'Bearer wrong')).status).toBe(401)
+    expect((await call({ jsonrpc: '2.0', id: 7, method: 'tools/list' }, '')).status).toBe(401)
+    release()
+  })
+
+  it('expires the token when the turn ends', async () => {
+    const { call, start, release } = mcpSetup()
+    await start()
+    expect((await call({ jsonrpc: '2.0', id: 1, method: 'ping' })).status).toBe(200)
+    release()
+    await new Promise((r) => setTimeout(r, 20))
+    expect((await call({ jsonrpc: '2.0', id: 2, method: 'ping' })).status).toBe(401)
   })
 })

@@ -1,5 +1,5 @@
 import { serve } from '@hono/node-server'
-import { createFakeRunner, createSdkRunner, resetStaleSessions } from './agent/index.ts'
+import { createCodexRunner, createFakeRunner, createSdkRunner, resetStaleSessions } from './agent/index.ts'
 import { createApp } from './app.ts'
 import { createChatRepository } from './chat/repository.ts'
 import { loadSettings } from './common/config.ts'
@@ -29,6 +29,7 @@ const app = createApp({
   llm,
   security: { port: settings.port, development: process.env.NODE_ENV !== 'production' },
   agentRunner: fakeAgent ? createFakeRunner() : createSdkRunner(),
+  codexRunner: fakeAgent ? createFakeRunner() : createCodexRunner(),
   frontendDist: settings.frontendDist,
   embeddingCacheDir: settings.embeddingCacheDir,
   ...(fake ? { embedder: createFakeEmbedder() } : {}),

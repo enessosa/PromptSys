@@ -86,8 +86,13 @@ export function createFakeEmbedder(): Embedder & { calls: string[][] } {
 }
 
 /** A new app with an in-memory SQLite database (all migrations applied), by default a stub LLM (`null`: no API key), the fake embedder and the fake agent. */
-export function createTestApp(llm: LlmClient | null = createStubLlm('stub answer'), embedder: Embedder = createFakeEmbedder(), agentRunner: AgentRunner = createFakeRunner()) {
+export function createTestApp(
+  llm: LlmClient | null = createStubLlm('stub answer'),
+  embedder: Embedder = createFakeEmbedder(),
+  agentRunner: AgentRunner = createFakeRunner(),
+  codexRunner: AgentRunner = createFakeRunner(),
+) {
   const db = openDatabase(':memory:')
   migrate(db)
-  return { app: createApp({ db, llm: llm ?? undefined, embedder, agentRunner }), db, llm, embedder }
+  return { app: createApp({ db, llm: llm ?? undefined, embedder, agentRunner, codexRunner }), db, llm, embedder }
 }

@@ -9,6 +9,10 @@ import { imageMessage, contextFromResult, findClaudeExecutable, hookSystemMessag
 const msg = (m: unknown) => m as SDKMessage
 
 describe('mapSdkMessage', () => {
+  it('reports a compaction', () => {
+    expect(mapSdkMessage({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual', pre_tokens: 1 }, uuid: 'u', session_id: 's' } as unknown as SDKMessage)).toEqual([{ type: 'compacted' }])
+  })
+
   it('maps system/init to init with the slash commands', () => {
     const events = mapSdkMessage(msg({ type: 'system', subtype: 'init', session_id: 's-1', model: 'claude-x', slash_commands: ['save', 'plantuml'] }))
     expect(events).toEqual([{ type: 'init', sdkSessionId: 's-1', model: 'claude-x', slashCommands: ['save', 'plantuml'] }])

@@ -3,7 +3,7 @@ import { Hono } from 'hono'
 import type { DatabaseSync } from 'node:sqlite'
 import { originGuard, type OriginGuardOptions } from './auth/index.ts'
 import { ablationRoutes, createTransformersEmbedder, embeddingCacheDir, type Embedder } from './ablation/index.ts'
-import { agentRoutes, createSdkRunner, type AgentRunner } from './agent/index.ts'
+import { agentRoutes, createCodexRunner, createSdkRunner, type AgentRunner } from './agent/index.ts'
 import { cardRoutes } from './card/routes.ts'
 import { chatRoutes } from './chat/routes.ts'
 import { handleError, handleNotFound } from './common/errors.ts'
@@ -21,6 +21,8 @@ export type Dependencies = {
   security?: OriginGuardOptions
   /** Coding agent for Agent mode. Default: the real one through the Claude Agent SDK. Tests and end-to-end tests pass the fake. */
   agentRunner?: AgentRunner
+  /** The second coding agent (OpenAI Codex). Default: the user's installed `codex` CLI. Tests and end-to-end tests pass the fake. */
+  codexRunner?: AgentRunner
   /** Folder with the built frontend (`frontend/dist`). If set, it is served at `/` with an `index.html` fallback for client-side routes. */
   frontendDist?: string
   /** Folder for the embedding model. Default: `EMBEDDING_CACHE_DIR` from the environment, else next to the database file. */
@@ -37,7 +39,9 @@ export function createApp(deps: Dependencies): Hono {
   const embedder = deps.embedder ?? createTransformersEmbedder({ cacheDir: deps.embeddingCacheDir ?? embeddingCacheDir(deps.db) })
   api.route('/', ablationRoutes(deps.db, deps.llm, embedder))
   api.route('/', rulesRoutes(deps.db, deps.llm))
-  api.route('/', agentRoutes(deps.db, deps.agentRunner ?? createSdkRunner()))
+  // Codex calls the card tools over HTTP on this server; without a known port (tests) Codex sessions run without them.
+  const cardServerUrl = deps.security ? `http://127.0.0.1:${deps.security.port}/api/code/mcp` : undefined
+  api.route('/', agentRoutes(deps.db, { claude: deps.agentRunner ?? createSdkRunner(), codex: deps.codexRunner ?? createCodexRunner() }, cardServerUrl ? { cardServerUrl } : {}))
 
   const app = new Hono()
   if (deps.security) app.use('*', originGuard(deps.security))

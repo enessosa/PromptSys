@@ -5,6 +5,13 @@ export const PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'auto'] as co
 /** `default` = ask (the PromptSys gate), `acceptEdits` = edits inside the project run on their own, `plan` = read-only planning, `auto` = the SDK decides. */
 export type PermissionMode = (typeof PERMISSION_MODES)[number]
 
+/** Which coding agent a session runs: Claude Code (Claude Agent SDK) or OpenAI Codex (the `codex` CLI). */
+export const PROVIDERS = ['claude', 'codex'] as const
+export type Provider = (typeof PROVIDERS)[number]
+
+export type AgentModel = { id: string; label: string; description?: string }
+export type PlanCredits = { hasCredits: boolean; unlimited: boolean; balance: string | null }
+
 export type AgentEvent =
   /** `images` are the ids of pasted images (`code_images`). */
   | { type: 'user'; text: string; images?: number[] }
@@ -23,6 +30,8 @@ export type AgentEvent =
   | { type: 'status'; status: 'idle' | 'running' | 'waiting_approval' | 'error' | 'stopped' }
   | { type: 'result'; isError: boolean; costUsd?: number; durationMs?: number }
   | { type: 'error'; message: string }
+  /** The agent compacted its conversation (`/compact` or automatically); the service resends the card list. Not stored. */
+  | { type: 'compacted' }
   /** A message for the user from the user's own Claude Code hooks (e.g. a SessionStart hint), like the terminal shows it. */
   | { type: 'notice'; text: string; source: string }
   /** The permission mode of the session changed (emitted by the service). */
@@ -30,9 +39,10 @@ export type AgentEvent =
   /** How full the context window is after a turn. */
   | { type: 'context'; percentage: number; totalTokens: number; maxTokens: number }
   /** Tokens of one finished turn. */
-  | { type: 'usage'; input: number; output: number; cacheRead: number; cacheCreation: number }
+  | { type: 'usage'; input: number; output: number; cacheRead: number; cacheCreation: number; reasoningOutput?: number }
   /** Plan rate-limit utilization (percent) after a turn; only for subscription logins. */
-  | { type: 'plan_usage'; fiveHour?: PlanWindow; sevenDay?: PlanWindow; subscriptionType: string | null }
+  /** `provider` is missing in events from before Codex: those are Claude's. */
+  | { type: 'plan_usage'; provider?: Provider; fiveHour?: PlanWindow; sevenDay?: PlanWindow; credits?: PlanCredits; subscriptionType: string | null }
 
 export type QueuedMessage = { id: string; text: string; images?: number[] }
 
@@ -63,12 +73,18 @@ export type CardTools = {
 export type TurnInput = {
   cwd: string
   prompt: string
+  model?: string
   /** Images that go with the prompt (pasted by the user). */
   images?: ImageInput[]
   /** The SDK session id of an earlier turn: the turn continues that conversation. */
   resume?: string
   env: Record<string, string | undefined>
   cardTools: CardTools
+  /**
+   * The same card tools as an HTTP MCP endpoint, for agents that run as their own process and cannot get in-process tools
+   * (Codex). The token is valid for this turn only.
+   */
+  cardServer?: { url: string; token: string }
   /** Asks the user. Resolves when the user answered (or the session was stopped, which denies). */
   approve(req: { toolName: string; input: unknown }): Promise<ApprovalAnswer>
   signal: AbortSignal
@@ -85,5 +101,5 @@ export interface AgentRunner {
    * Starts Claude Code in `cwd` without sending a prompt (no usage): the available slash commands and skills, and the messages
    * the user's SessionStart hooks show (`systemMessage`). Optional: without it commands appear after the first turn.
    */
-  probe?(input: { cwd: string; env: Record<string, string | undefined> }): Promise<{ commands: string[]; notices: string[] }>
+  probe?(input: { cwd: string; modelsOnly?: boolean; env: Record<string, string | undefined> }): Promise<{ commands: string[]; notices: string[]; models?: AgentModel[] }>
 }
