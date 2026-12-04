@@ -4,11 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ReactFlow, ReactFlowProvider } from '@xyflow/react'
-import { selectActiveTab, useWorkspace, pathToTab } from '../../state/workspace.ts'
+import { makeTab, selectActiveTab, useWorkspace, pathToTab } from '../../state/workspace.ts'
 import { mockFetch, renderWithProviders, sseEvent } from '../../test/utils.tsx'
 import { CardNode } from '../graph/CardNode.tsx'
 import { CitationChip } from '../chat/CitationChip.tsx'
 import { ModeSwitch } from './ModeSwitch.tsx'
+import { PlanUsageLine } from './PlanUsageLine.tsx'
 import { SessionList } from './SessionList.tsx'
 import { CodeSessionView } from './SessionView.tsx'
 
@@ -66,10 +67,73 @@ describe('session list', () => {
       'GET /api/code/sessions': { body: [session(1, 'Alpha'), session(2, 'Beta')] },
       'GET /api/code/plan-usage': { body: { fiveHour: { utilization: 34, resetsAt: new Date(Date.now() + 130 * 60_000 - 1000).toISOString() }, sevenDay: { utilization: 12, resetsAt: null }, subscriptionType: 'max', observedAt: '2026-11-24T20:00:00.000Z' } },
     })
-    renderWithProviders(<SessionList />)
+    renderWithProviders(<PlanUsageLine />)
     const plan = await screen.findByTestId('plan-usage')
     // One line per window, so the reset time fits a narrow sidebar.
     expect(plan).toHaveTextContent(/Plan limits\s*5h\s*34%\s*↻ 2h 10m\s*7d\s*12%$/)
+  })
+
+  it('shows the limits of Claude and Codex as two blocks', async () => {
+    mockFetch({
+      ...status,
+      'GET /api/code/sessions': { body: [] },
+      'GET /api/code/plan-usage': { body: { fiveHour: { utilization: 34, resetsAt: null }, subscriptionType: 'max', observedAt: '2026-11-24T20:00:00.000Z' } },
+      'GET /api/code/plan-usage/codex': { body: { provider: 'codex', fiveHour: { utilization: 2, resetsAt: null }, sevenDay: { utilization: 0, resetsAt: null }, subscriptionType: 'plus', observedAt: '2026-11-24T20:00:00.000Z' } },
+    })
+    renderWithProviders(<PlanUsageLine />)
+    expect(await screen.findByTestId('plan-usage-codex')).toHaveTextContent(/^Codex limits\s*5h\s*2%\s*7d\s*0%$/)
+    expect(screen.getByTestId('plan-usage')).toHaveTextContent(/^Claude limits\s*5h\s*34%$/)
+  })
+
+  it('opens Codex usage with account limits, reset times, credits and session totals', async () => {
+    const reset = '2026-12-01T04:30:00Z'
+    let utilization = 1
+    mockFetch({
+      'GET /api/code/sessions': { body: [] },
+      'GET /api/code/plan-usage': { body: null },
+      'GET /api/code/plan-usage/codex': () => ({ body: {
+        sessionId: 7, subscriptionType: 'plus', fiveHour: { utilization, resetsAt: reset }, sevenDay: { utilization: 2, resetsAt: null },
+        credits: { hasCredits: true, unlimited: false, balance: '12.50' }, observedAt: reset,
+      } }),
+      'GET /api/code/sessions/7/usage': { body: {
+        title: 'Build tools', tokens: { input: 23, output: 10, cacheRead: 12, cacheCreation: 0, reasoningOutput: 6 },
+        context: { totalTokens: 25, maxTokens: 100, percentage: 25 },
+      } },
+    })
+    const user = userEvent.setup()
+    renderWithProviders(<PlanUsageLine />)
+    const limits = await screen.findByRole('button', { name: 'Codex limits' })
+    expect(limits).toHaveTextContent('1%')
+    utilization = 24
+    await user.click(limits)
+    const dialog = await screen.findByRole('dialog', { name: 'Codex usage' })
+    await within(dialog).findByRole('heading', { name: /Build tools/ })
+    expect(dialog).toHaveTextContent('Planplus')
+    await waitFor(() => expect(dialog).toHaveTextContent('24% used'))
+    expect(dialog.querySelector('time')).toHaveAttribute('datetime', reset)
+    expect(dialog).toHaveTextContent('2% used')
+    expect(dialog).toHaveTextContent('CreditsAvailableCredit balance12.50')
+    expect(dialog).toHaveTextContent('Reasoning output6')
+    expect(dialog).toHaveTextContent('25 / 100 (25%)')
+    await user.keyboard('{Escape}')
+    expect(dialog).not.toBeInTheDocument()
+  })
+
+  it('shows the active Codex session even before an account limit report exists', async () => {
+    useWorkspace.getState().openTab(makeTab('code', 3))
+    mockFetch({
+      'GET /api/code/sessions': { body: [{ ...session(3, 'Active'), provider: 'codex' }] },
+      'GET /api/code/plan-usage': { body: null },
+      'GET /api/code/plan-usage/codex': { body: null },
+      'GET /api/code/sessions/3/usage': { body: { title: 'Active', tokens: { input: 1, output: 2, cacheRead: 0, cacheCreation: 0 }, context: null } },
+    })
+    const user = userEvent.setup()
+    renderWithProviders(<PlanUsageLine />)
+    await user.click(await screen.findByRole('button', { name: 'Codex limits' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Codex usage' })
+    await within(dialog).findByRole('heading', { name: /Active/ })
+    expect(dialog).toHaveTextContent('Total tokens3')
+    expect(dialog).not.toHaveTextContent('Reasoning output')
   })
 
   it('creates a session from the dialog and opens it', async () => {
@@ -85,7 +149,7 @@ describe('session list', () => {
     await user.type(screen.getByLabelText(/Project folder/), '/work/p')
     await user.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => expect(selectActiveTab(useWorkspace.getState())?.id).toBe('code:7'))
-    expect(calls.find((c) => c.key === 'POST /api/code/sessions')?.body).toEqual({ projectPath: '/work/p' })
+    expect(calls.find((c) => c.key === 'POST /api/code/sessions')?.body).toEqual({ projectPath: '/work/p', provider: 'claude' })
   })
 
   it('fills the project folder from the desktop folder picker', async () => {
@@ -102,7 +166,7 @@ describe('session list', () => {
       await user.click(screen.getByRole('button', { name: /Choose/ }))
       await waitFor(() => expect(screen.getByLabelText(/Project folder/)).toHaveValue('/Users/me/picked'))
       await user.click(screen.getByRole('button', { name: 'Create' }))
-      await waitFor(() => expect(calls.find((c) => c.key === 'POST /api/code/sessions')?.body).toEqual({ projectPath: '/Users/me/picked' }))
+      await waitFor(() => expect(calls.find((c) => c.key === 'POST /api/code/sessions')?.body).toEqual({ projectPath: '/Users/me/picked', provider: 'claude' }))
     } finally {
       delete window.promptsys
     }
@@ -114,6 +178,41 @@ describe('session list', () => {
     renderWithProviders(<SessionList />)
     await user.click(await screen.findByRole('button', { name: 'New session' }))
     expect(screen.queryByRole('button', { name: /Choose/ })).not.toBeInTheDocument()
+  })
+
+  it('creates a Codex session when Codex is chosen, and marks Codex sessions in the list', async () => {
+    const { calls } = mockFetch({
+      ...status,
+      'GET /api/code/models/claude': { body: [{ id: 'sonnet', label: 'Sonnet' }] },
+      'GET /api/code/models/codex': { body: [{ id: 'gpt-test', label: 'Test model' }] },
+      'GET /api/code/sessions': { body: [{ ...session(3, 'Old'), provider: 'codex' }] },
+      'POST /api/code/sessions': { status: 201, body: { ...session(7, 'p'), provider: 'codex' } },
+    })
+    const user = userEvent.setup()
+    renderWithProviders(<SessionList />)
+    expect(await screen.findByTitle('Runs on Codex')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'New session' }))
+    expect(screen.getByRole('radio', { name: 'Claude Code' })).toBeChecked()
+    await user.selectOptions(screen.getByLabelText('Model'), await screen.findByRole('option', { name: 'Sonnet' }))
+    await user.click(screen.getByRole('radio', { name: 'Codex' }))
+    expect(screen.getByLabelText('Model')).toHaveValue('')
+    await user.selectOptions(screen.getByLabelText('Model'), await screen.findByRole('option', { name: 'Test model' }))
+    expect(screen.getByText(/OpenAI's terms/)).toBeInTheDocument()
+    await user.type(screen.getByLabelText(/Project folder/), '/work/p')
+    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await waitFor(() => expect(calls.find((c) => c.key === 'POST /api/code/sessions')?.body).toEqual({ projectPath: '/work/p', provider: 'codex', model: 'gpt-test' }))
+  })
+
+  it('offers only the installed agent', async () => {
+    mockFetch({
+      'GET /api/code/status': { body: { available: true, providers: { claude: { ok: false, reason: 'not here' }, codex: { ok: true } }, mode: 'claude_code', codeAuth: 'local_login' } },
+      'GET /api/code/sessions': { body: [] },
+    })
+    const user = userEvent.setup()
+    renderWithProviders(<SessionList />)
+    await user.click(await screen.findByRole('button', { name: 'New session' }))
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Claude Code/ })).toBeDisabled())
+    expect(screen.getByRole('radio', { name: 'Codex' })).toBeChecked()
   })
 
   it('shows why Claude Code is unavailable', async () => {
@@ -369,6 +468,27 @@ describe('session view', () => {
     await waitFor(() => expect(calls.filter((c) => c.key === 'PATCH /api/code/sessions/1').pop()?.body).toEqual({ permissionMode: 'auto' }))
   })
 
+  it('changes and clears the next model while keeping the live model and reasoning usage visible', async () => {
+    const { calls } = mockFetch(sessionRoutes(
+      [rec(1, 'usage', { input: 20, cacheRead: 5, output: 10, cacheCreation: 0 })],
+      [sseEvent('init', { seq: 2, model: 'running-model' }), sseEvent('usage', { seq: 3, input: 1, output: 8, reasoningOutput: 6 })],
+      {
+        'GET /api/code/models/claude': { body: [{ id: 'opus', label: 'Opus' }] },
+        'PATCH /api/code/sessions/1': ({ body }: { body: object }) => ({ body: { ...session(1, 'Alpha'), ...body } }),
+      },
+    ))
+    const user = userEvent.setup()
+    renderWithProviders(<CodeSessionView sessionId={1} />)
+    const pick = await screen.findByRole('combobox', { name: 'Model' })
+    await user.selectOptions(pick, await screen.findByRole('option', { name: 'Opus' }))
+    await waitFor(() => expect(pick).toHaveValue('opus'))
+    await user.selectOptions(pick, '')
+    await waitFor(() => expect(pick).toHaveValue(''))
+    expect(calls.filter((c) => c.key === 'PATCH /api/code/sessions/1').map((c) => c.body)).toEqual([{ model: 'opus' }, { model: null }])
+    expect(screen.getByTitle('Model')).toHaveTextContent('running-model')
+    expect(screen.getByTitle(/Out 18 .*reasoning 6/)).toHaveTextContent('Tokens 44')
+  })
+
   it('shows the status line: model, folder, branch with dirty flag, context and mode', async () => {
     mockFetch(sessionRoutes([rec(1, 'init', { model: 'claude-x', slashCommands: [] }), rec(2, 'context', { percentage: 41.6, totalTokens: 83200, maxTokens: 200000 }), rec(3, 'mode', { mode: 'acceptEdits' })]))
     renderWithProviders(<CodeSessionView sessionId={1} />)
@@ -611,6 +731,31 @@ describe('session view', () => {
     })
     renderWithProviders(<CodeSessionView sessionId={1} />)
     expect(await screen.findByText('Claude Code is not installed')).toBeInTheDocument()
+  })
+
+  it('shows Codex and its sandbox modes in the status line of a Codex session', async () => {
+    mockFetch({
+      ...status,
+      'GET /api/code/sessions/1': { body: { session: { ...session(1, 'Alpha'), provider: 'codex' }, slashCommands: [], events: [] } },
+      'GET /api/code/sessions/1/stream': { sse: [] },
+      'GET /api/code/sessions/1/git': { body: { isGitRepo: false } },
+    })
+    renderWithProviders(<CodeSessionView sessionId={1} />)
+    const line = await screen.findByRole('group', { name: 'Session status' })
+    expect(within(line).getByTitle('Agent')).toHaveTextContent('Codex')
+    const select = within(line).getByRole('combobox', { name: 'Permission mode' })
+    expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['Read-only', 'Edit project', 'Plan', 'Full auto'])
+  })
+
+  it('says when the agent of a session is not installed', async () => {
+    mockFetch({
+      'GET /api/code/status': { body: { available: true, providers: { claude: { ok: true }, codex: { ok: false, reason: 'Codex is not installed.' } }, mode: 'claude_code', codeAuth: 'local_login' } },
+      'GET /api/code/sessions/1': { body: { session: { ...session(1, 'Alpha'), provider: 'codex' }, slashCommands: [], events: [] } },
+      'GET /api/code/sessions/1/stream': { sse: [] },
+    })
+    renderWithProviders(<CodeSessionView sessionId={1} />)
+    expect(await screen.findByText('Codex is not available')).toBeInTheDocument()
+    expect(screen.getByText('Codex is not installed.')).toBeInTheDocument()
   })
 
   it('explains that the mode is off when the backend answers 409', async () => {

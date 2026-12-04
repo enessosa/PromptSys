@@ -5,7 +5,7 @@ export const LINK_KINDS = ['related', 'derived_from', 'part_of', 'contradicts'] 
 
 export type PlanWindow = { utilization: number; resetsAt: string | null }
 /** Account-wide plan limits: the newest report of any session (`GET /api/code/plan-usage`). */
-export type PlanUsage = { fiveHour?: PlanWindow; sevenDay?: PlanWindow; subscriptionType?: string | null; observedAt: string }
+export type PlanUsage = { sessionId?: number; credits?: { hasCredits: boolean; unlimited: boolean; balance: string | null }; fiveHour?: PlanWindow; sevenDay?: PlanWindow; subscriptionType?: string | null; observedAt: string }
 
 export type CardKind = (typeof CARD_KINDS)[number]
 export type LinkKind = (typeof LINK_KINDS)[number]
@@ -306,17 +306,30 @@ export type CodeSessionStatus = 'idle' | 'running' | 'waiting_approval' | 'error
 /** How much the agent may do without asking. Ask = `default`; "bypass" is deliberately not offered. */
 export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'auto'
 
+/** The coding agent of a session. */
+export type Provider = 'claude' | 'codex'
+
+export type AgentModel = { id: string; label: string; description?: string }
+export type SessionTokens = { input: number; output: number; cacheRead: number; cacheCreation: number; reasoningOutput?: number | null }
+export type SessionContext = { percentage: number; totalTokens: number; maxTokens: number }
+export type SessionUsage = { title: string; tokens: SessionTokens; context: SessionContext | null }
+
 export type CodeSession = {
+  model: string | null
   id: number
   title: string
   projectPath: string
   status: CodeSessionStatus
   permissionMode: PermissionMode
+  provider: Provider
   createdAt: string
   updatedAt: string
 }
 
-export type CodeStatus = { available: boolean; reason?: string; mode: AppMode; codeAuth: CodeAuth }
+export type ProviderStatus = { ok: boolean; reason?: string }
+
+/** `available` = at least one agent is installed; `providers` says which. */
+export type CodeStatus = { available: boolean; reason?: string; providers?: Record<Provider, ProviderStatus>; mode: AppMode; codeAuth: CodeAuth }
 
 /** One persisted event as `GET /code/sessions/:id` returns it. */
 export type CodeEventRecord = { seq: number; type: string; payload: Record<string, unknown>; createdAt: string }

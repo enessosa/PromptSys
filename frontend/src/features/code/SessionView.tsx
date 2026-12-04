@@ -2,12 +2,13 @@ import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type 
 import { Button, Textarea } from '@primer/react'
 import { DiffIcon, SidebarExpandIcon, SquareFillIcon, XIcon } from '@primer/octicons-react'
 import { ApiError } from '../../api/client.ts'
+import type { Provider } from '../../api/types.ts'
 import { EmptyState } from '../../components/EmptyState.tsx'
 import { ChangesPanel } from './ChangesPanel.tsx'
-import { imageUrl, useCodeSession, useCodeStatus, useGitInfo, useRemoveQueued, useResolveApproval, useSendMessage, useSetPermissionMode, useStopSession } from './hooks.ts'
+import { imageUrl, useCodeSession, useCodeStatus, useGitInfo, useRemoveQueued, useResolveApproval, useSendMessage, useSetPermissionMode, useSetSessionModel, useStopSession } from './hooks.ts'
 import { ModeSwitch } from './ModeSwitch.tsx'
 import { useCards } from '../cards/hooks.ts'
-import { cardMatches, cardMention, formatCost, IMAGE_MAX_BYTES, IMAGE_MAX_COUNT, imageFromDataUrl, isPasteImageType, nextMode, slashMatches, slashToken, STATUS_LABEL, type PastedImage } from './model.ts'
+import { cardMatches, cardMention, formatCost, IMAGE_MAX_BYTES, IMAGE_MAX_COUNT, imageFromDataUrl, isPasteImageType, nextMode, PROVIDER_LABEL, slashMatches, slashToken, STATUS_LABEL, type PastedImage } from './model.ts'
 import { SidePanel, type SideTab } from './SidePanel.tsx'
 import { StatusLine } from './StatusLine.tsx'
 import { Timeline } from './Timeline.tsx'
@@ -38,17 +39,23 @@ export function CodeSessionView({ sessionId }: { sessionId: number }) {
     )
   }
   if (status.data && !status.data.available) {
-    return <EmptyState title="Claude Code is not available">{status.data.reason ?? 'The agent runtime could not be started.'}</EmptyState>
+    return <EmptyState title="No coding agent is available">{status.data.reason ?? 'The agent runtime could not be started.'}</EmptyState>
   }
   if (detail.isPending) return <EmptyState title="Loading…" />
   if (detail.isError) {
     const missing = detail.error instanceof ApiError && detail.error.status === 404
     return <EmptyState title={missing ? 'This session does not exist' : 'Session could not be loaded'}>{detail.error.message}</EmptyState>
   }
-  return <SessionBody sessionId={sessionId} title={detail.data.session.title} projectPath={detail.data.session.projectPath} state={state} setMode={setMode} showCost={status.data?.codeAuth === 'api_key'} />
+  const { session } = detail.data
+  const provider = session.provider ?? 'claude'
+  const runtime = status.data?.providers?.[provider]
+  if (runtime && !runtime.ok) {
+    return <EmptyState title={`${PROVIDER_LABEL[provider]} is not available`}>{runtime.reason ?? 'The agent runtime could not be started.'}</EmptyState>
+  }
+  return <SessionBody sessionId={sessionId} title={session.title} projectPath={session.projectPath} provider={provider} model={session.model ?? null} state={state} setMode={setMode} showCost={status.data?.codeAuth === 'api_key'} />
 }
 
-type BodyProps = { sessionId: number; title: string; projectPath: string; state: ReturnType<typeof useCodeSession>['state']; setMode: ReturnType<typeof useCodeSession>['setMode']; showCost: boolean }
+type BodyProps = { sessionId: number; title: string; projectPath: string; provider: Provider; model: string | null; state: ReturnType<typeof useCodeSession>['state']; setMode: ReturnType<typeof useCodeSession>['setMode']; showCost: boolean }
 
 const changesKey = (id: number) => `promptsys.code.changes.${id}`
 
@@ -70,7 +77,7 @@ function loadSideTab(id: number): SideTab {
   }
 }
 
-function SessionBody({ sessionId, title, projectPath, state, setMode, showCost }: BodyProps) {
+function SessionBody({ sessionId, title, projectPath, provider, model, state, setMode, showCost }: BodyProps) {
   const send = useSendMessage(sessionId)
   const approve = useResolveApproval(sessionId)
   const stop = useStopSession(sessionId)
@@ -79,6 +86,7 @@ function SessionBody({ sessionId, title, projectPath, state, setMode, showCost }
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [panel, setPanel] = useState(true)
   const [changesOpen, setChangesOpen] = useState(() => loadChangesOpen(sessionId))
+  const selectModel = useSetSessionModel(sessionId)
   const permission = useSetPermissionMode(sessionId)
   const git = useGitInfo(sessionId, state.turns)
   const [sideTab, setSideTab] = useState<SideTab>(() => loadSideTab(sessionId))
@@ -316,8 +324,8 @@ function SessionBody({ sessionId, title, projectPath, state, setMode, showCost }
           )}
           {thinking && <p className={styles.thinking} aria-live="polite">Thinking…</p>}
         </div>
-        {(error || approve.isError || stop.isError || permission.isError || unqueue.isError) && (
-          <p role="alert" className={styles.error}>{error ?? approve.error?.message ?? stop.error?.message ?? permission.error?.message ?? unqueue.error?.message}</p>
+        {(error || approve.isError || stop.isError || permission.isError || selectModel.isError || unqueue.isError) && (
+          <p role="alert" className={styles.error}>{error ?? approve.error?.message ?? stop.error?.message ?? permission.error?.message ?? selectModel.error?.message ?? unqueue.error?.message}</p>
         )}
         {state.queue.length > 0 && (
           <ol className={styles.queue} aria-label="Queued messages">
@@ -332,7 +340,7 @@ function SessionBody({ sessionId, title, projectPath, state, setMode, showCost }
             ))}
           </ol>
         )}
-        <StatusLine projectPath={projectPath} state={state} git={git.data} onMode={changeMode} busy={busy} />
+        <StatusLine model={model} onModel={(value) => selectModel.mutate(value)} savingModel={selectModel.isPending} projectPath={projectPath} state={state} git={git.data} onMode={changeMode} busy={busy} provider={provider} />
         {attachments.length > 0 && (
           <ul className={styles.attachments} aria-label="Attached images">
             {attachments.map((a, i) => (

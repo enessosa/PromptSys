@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { uniqueTitle } from './helpers.ts'
 
-const mode = (page: Page, name: 'API' | 'Agent') => page.getByTestId('sidebar').getByRole('radiogroup', { name: 'Mode' }).getByRole('radio', { name })
+const mode = (page: Page, name: 'API' | 'Agent') => page.getByRole('complementary', { name: 'Sidebar' }).getByRole('radiogroup', { name: 'Mode' }).getByRole('radio', { name })
 
 async function createSession(page: Page, folder: string, title: string) {
   await page.getByRole('button', { name: 'New session' }).click()

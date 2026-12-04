@@ -115,3 +115,18 @@
   z-index: 20;
   background: var(--ps-bg-main);
 }
+
+.sections {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+}
+.sectionDivider, .sectionRule { background: var(--ps-border); }
+.sectionDivider {
+  cursor: row-resize;
+  touch-action: none;
+  background: linear-gradient(var(--ps-border), var(--ps-border)) center / 100% 1px no-repeat;
+}
+.sectionDivider:hover, .sectionDivider:focus-visible { background-color: var(--ps-accent-muted); }

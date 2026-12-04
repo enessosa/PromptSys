@@ -9,12 +9,12 @@ import cards from '../cards/cards.module.css'
 import chat from '../chat/chat.module.css'
 import { useCodeSessions, useCodeStatus, useDeleteSession, useRenameSession, useResetSession } from './hooks.ts'
 import { NewSessionDialog } from './NewSessionDialog.tsx'
-import { PlanUsageLine } from './PlanUsageLine.tsx'
+import { SectionToggle, type SectionProps } from '../../components/SectionToggle.tsx'
 import { STATUS_LABEL } from './model.ts'
 import styles from './code.module.css'
 
 /** Sidebar section of the Agent mode. */
-export function SessionList() {
+export function SessionList({ collapsed, onToggle }: SectionProps) {
   const { data, isError, error } = useCodeSessions()
   const list = data ?? []
   const status = useCodeStatus()
@@ -30,41 +30,43 @@ export function SessionList() {
   const [deleting, setDeleting] = useState<CodeSession | null>(null)
 
   return (
-    <section aria-label="Sessions" className={cards.convs}>
+    <section aria-label="Sessions" className={styles.sessionsSection}>
       <header className={cards.sectionHeader}>
-        <span>Sessions</span>
+        <SectionToggle label="Sessions" collapsed={collapsed} onToggle={onToggle} />
         <IconButton icon={PlusIcon} size="small" variant="invisible" aria-label="New session" onClick={() => setCreating(true)} />
       </header>
-      {status.data && !status.data.available && (
-        <p className={cards.muted} role="alert">Claude Code is not available: {status.data.reason ?? 'unknown reason'}</p>
-      )}
-      {isError && <p className={cards.muted}>{error.message}</p>}
-      {!isError && list.length === 0 && <p className={cards.muted}>No sessions yet.</p>}
-      {list.map((s) => {
-        const tab = makeTab('code', s.id)
-        return (
-          <div
-            key={s.id}
-            className={chat.convRow}
-            style={{ paddingLeft: 12 }}
-            data-active={activeId === tab.id || undefined}
-            role="button"
-            tabIndex={0}
-            title={s.projectPath}
-            onClick={() => openTab(tab)}
-            onKeyDown={(e) => e.key === 'Enter' && openTab(tab)}
-          >
-            <span className={styles.dot} data-status={s.status} role="img" aria-label={STATUS_LABEL[s.status]} />
-            <span className={chat.convTitle}>{s.title}</span>
-            <span className={chat.convTools}>
-              <IconButton icon={PencilIcon} size="small" variant="invisible" aria-label={`Rename ${s.title}`} onClick={(e) => { e.stopPropagation(); setRenaming(s) }} />
-              <IconButton icon={SyncIcon} size="small" variant="invisible" aria-label={`Clear chat of ${s.title}`} onClick={(e) => { e.stopPropagation(); setResetting(s) }} />
-              <IconButton icon={TrashIcon} size="small" variant="invisible" aria-label={`Delete ${s.title}`} onClick={(e) => { e.stopPropagation(); setDeleting(s) }} />
-            </span>
-          </div>
-        )
-      })}
-      <PlanUsageLine />
+      <div className={styles.sessionRows} hidden={collapsed}>
+        {status.data && !status.data.available && (
+          <p className={cards.muted} role="alert">No coding agent is available: {status.data.reason ?? 'unknown reason'}</p>
+        )}
+        {isError && <p className={cards.muted}>{error.message}</p>}
+        {!isError && list.length === 0 && <p className={cards.muted}>No sessions yet.</p>}
+        {list.map((s) => {
+          const tab = makeTab('code', s.id)
+          return (
+            <div
+              key={s.id}
+              className={chat.convRow}
+              style={{ paddingLeft: 12 }}
+              data-active={activeId === tab.id || undefined}
+              role="button"
+              tabIndex={0}
+              title={s.projectPath}
+              onClick={() => openTab(tab)}
+              onKeyDown={(e) => e.key === 'Enter' && openTab(tab)}
+            >
+              <span className={styles.dot} data-status={s.status} role="img" aria-label={STATUS_LABEL[s.status]} />
+              <span className={chat.convTitle}>{s.title}</span>
+              {s.provider === 'codex' && <span className={styles.providerBadge} title="Runs on Codex">Codex</span>}
+              <span className={chat.convTools}>
+                <IconButton icon={PencilIcon} size="small" variant="invisible" aria-label={`Rename ${s.title}`} onClick={(e) => { e.stopPropagation(); setRenaming(s) }} />
+                <IconButton icon={SyncIcon} size="small" variant="invisible" aria-label={`Clear chat of ${s.title}`} onClick={(e) => { e.stopPropagation(); setResetting(s) }} />
+                <IconButton icon={TrashIcon} size="small" variant="invisible" aria-label={`Delete ${s.title}`} onClick={(e) => { e.stopPropagation(); setDeleting(s) }} />
+              </span>
+            </div>
+          )
+        })}
+      </div>
       {creating && <NewSessionDialog onClose={() => setCreating(false)} onCreated={(s) => openTab(makeTab('code', s.id))} />}
       {renaming && <PromptDialog title="Rename session" label="Title" initialValue={renaming.title} onClose={() => setRenaming(null)} onSubmit={(title) => rename.mutate({ id: renaming.id, title })} />}
       {resetting && (

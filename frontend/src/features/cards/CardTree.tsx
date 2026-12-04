@@ -10,6 +10,7 @@ import {
   UploadIcon,
 } from '@primer/octicons-react'
 import type { CardSummary } from '../../api/types.ts'
+import { SectionToggle, type SectionProps } from '../../components/SectionToggle.tsx'
 import { ContextMenu, type MenuItem } from '../../components/ContextMenu.tsx'
 import { HoverCard } from '../../components/HoverCard.tsx'
 import { useBackendDown } from '../chat/hooks.ts'
@@ -23,7 +24,7 @@ import styles from './cards.module.css'
 type Dialog = { kind: 'rename' | 'move'; card: CardSummary } | null
 type Menu = { x: number; y: number; card: CardSummary } | null
 
-export function CardTree() {
+export function CardTree({ collapsed: sectionClosed, onToggle }: SectionProps) {
   const [filter, setFilter] = useState('')
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [menu, setMenu] = useState<Menu>(null)
@@ -93,7 +94,7 @@ export function CardTree() {
             <div
               className={styles.row}
               data-drop={dropTarget === node.path || undefined}
-              style={{ paddingLeft: 8 + depth * 14 }}
+              style={{ paddingLeft: `min(${8 + depth * 14}px, 30%)` }}
               onClick={() => toggle(node.path)}
               onDragOver={(e) => {
                 e.preventDefault()
@@ -121,7 +122,7 @@ export function CardTree() {
           <div
             className={styles.row}
             data-active={activeId === tabId || undefined}
-            style={{ paddingLeft: 22 + depth * 14 }}
+            style={{ paddingLeft: `min(${22 + depth * 14}px, 35%)` }}
             draggable
             onDragStart={(e) => e.dataTransfer.setData('application/x-promptsys-card', String(card.id))}
             onClick={() => open(card, true)}
@@ -143,9 +144,9 @@ export function CardTree() {
     })
 
   return (
-    <section className={styles.tree} aria-label="Cards">
+    <section className={styles.tree} aria-label="Cards" data-collapsed={sectionClosed || undefined}>
       <header className={styles.sectionHeader}>
-        <span>Cards</span>
+        <SectionToggle label="Cards" collapsed={sectionClosed} onToggle={onToggle} />
         <input
           ref={fileInput}
           type="file"
@@ -181,7 +182,7 @@ export function CardTree() {
           disabled={create.isPending}
         />
       </header>
-      <div className={styles.filter}>
+      <div className={styles.filter} hidden={sectionClosed}>
         <TextInput
           block
           size="small"
@@ -194,6 +195,7 @@ export function CardTree() {
       </div>
       <div
         role="tree"
+        hidden={sectionClosed}
         className={styles.rows}
         data-drop={dropTarget === '' || undefined}
         onDragOver={(e) => {

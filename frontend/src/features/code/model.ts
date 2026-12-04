@@ -1,4 +1,4 @@
-import type { CodeEventRecord, CodeSessionStatus, PermissionMode } from '../../api/types.ts'
+import type { CodeEventRecord, CodeSessionStatus, PermissionMode, Provider, SessionTokens, SessionContext } from '../../api/types.ts'
 
 /** A live or stored event: `seq` and `type` plus the payload fields side by side. */
 export type CodeEvent = { seq: number; type: string; [field: string]: unknown }
@@ -78,9 +78,9 @@ export type SessionState = {
   permissionMode: PermissionMode
   model: string | null
   /** Context window usage (percent) after the latest turn. */
-  context: { percentage: number; totalTokens: number; maxTokens: number } | null
+  context: SessionContext | null
   /** Tokens summed over all `usage` events of the session. */
-  tokens: { input: number; output: number; cacheRead: number; cacheCreation: number }
+  tokens: SessionTokens
   /** Number of finished turns seen; changes trigger refreshes of git info and changes. */
   turns: number
   /** Messages waiting for the running turn to end. */
@@ -210,7 +210,8 @@ export function applyEvent(state: SessionState, ev: CodeEvent): SessionState {
     case 'usage': {
       const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
       const t = state.tokens
-      return { ...next, tokens: { input: t.input + n(ev.input), output: t.output + n(ev.output), cacheRead: t.cacheRead + n(ev.cacheRead), cacheCreation: t.cacheCreation + n(ev.cacheCreation) } }
+      const reasoningOutput = typeof ev.reasoningOutput === 'number' ? (t.reasoningOutput ?? 0) + n(ev.reasoningOutput) : t.reasoningOutput
+      return { ...next, tokens: { ...(reasoningOutput != null ? { reasoningOutput } : {}), input: t.input + n(ev.input), output: t.output + n(ev.output), cacheRead: t.cacheRead + n(ev.cacheRead), cacheCreation: t.cacheCreation + n(ev.cacheCreation) } }
     }
     case 'result':
       return {
@@ -302,6 +303,22 @@ export const PERMISSION_MODES: PermissionMode[] = ['default', 'acceptEdits', 'pl
 
 export const MODE_LABEL: Record<PermissionMode, string> = { default: 'Ask', acceptEdits: 'Accept edits', plan: 'Plan', auto: 'Auto' }
 
+export const PROVIDERS: Provider[] = ['claude', 'codex']
+export const PROVIDER_LABEL: Record<Provider, string> = { claude: 'Claude Code', codex: 'Codex' }
+
+/** Codex cannot ask during a turn: each mode is a sandbox instead, and the labels say so. */
+export const CODEX_MODE_LABEL: Record<PermissionMode, string> = { default: 'Read-only', acceptEdits: 'Edit project', plan: 'Plan', auto: 'Full auto' }
+
+export const CODEX_MODE_HINT: Record<PermissionMode, string> = {
+  default: 'Codex reads and runs read-only commands; it changes nothing',
+  acceptEdits: 'Codex may change files inside the project, without network access',
+  plan: 'Read-only, like Read-only',
+  auto: 'Codex may change files inside the project and use the network',
+}
+
+export const modeLabel = (mode: PermissionMode, provider: Provider = 'claude') => (provider === 'codex' ? CODEX_MODE_LABEL : MODE_LABEL)[mode]
+export const modeHint = (mode: PermissionMode, provider: Provider = 'claude') => (provider === 'codex' ? CODEX_MODE_HINT : MODE_HINT)[mode]
+
 export const MODE_HINT: Record<PermissionMode, string> = {
   default: 'Asks before edits and commands',
   acceptEdits: 'Edits inside the project run without asking; commands still ask',
@@ -323,6 +340,11 @@ export function summarizeResult(text: string): string {
 
 /** Last path segment of a folder path, for the status line. */
 export const folderName = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path
+
+export function totalTokens(tokens: SessionTokens): number {
+  // Reasoning tokens are already part of the output count.
+  return tokens.input + tokens.output + tokens.cacheRead + tokens.cacheCreation
+}
 
 /** 125400 -> "125k", 1_250_000 -> "1.3M". */
 export function formatTokens(n: number): string {

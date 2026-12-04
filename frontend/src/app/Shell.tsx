@@ -15,17 +15,14 @@ import {
 import { Button } from '@primer/react'
 import { EmptyState } from '../components/EmptyState.tsx'
 import { CardEditor } from '../features/cards/CardEditor.tsx'
-import { CardTree } from '../features/cards/CardTree.tsx'
 import { LinkList } from '../features/cards/LinkList.tsx'
 import { useCard } from '../features/cards/hooks.ts'
 import { ChatInspector } from '../features/chat/ChatInspector.tsx'
 import { ChatView } from '../features/chat/ChatView.tsx'
-import { ConversationList } from '../features/chat/ConversationList.tsx'
 import { useBackendDown, useConversation, useHealth } from '../features/chat/hooks.ts'
 import { Toast } from '../components/Toast.tsx'
 import { WhyHost } from '../features/ablation/WhyDialog.tsx'
 import { CodeSessionView } from '../features/code/SessionView.tsx'
-import { SessionList } from '../features/code/SessionList.tsx'
 import { ModeSwitch } from '../features/code/ModeSwitch.tsx'
 import { useMode } from '../features/code/hooks.ts'
 import { BranchView } from '../features/branches/BranchView.tsx'
@@ -39,6 +36,7 @@ import { CommandPalette } from '../features/palette/CommandPalette.tsx'
 import { useOpenBranchView } from '../features/branches/useOpenBranchView.ts'
 import { useCommands, useGlobalShortcuts } from '../features/palette/useCommands.ts'
 import { makeTab, selectActiveTab, useWorkspace, type Tab } from '../state/workspace.ts'
+import { SidebarSections } from './SidebarSections.tsx'
 import { useUrlTabSync } from './routes.tsx'
 import styles from './Shell.module.css'
 
@@ -64,8 +62,7 @@ export function Shell() {
               <Panel id="sidebar" defaultSize="260px" minSize="180px" maxSize="480px">
                 <aside className={styles.sidebar} aria-label="Sidebar">
                   <ModeSwitch />
-                  <CardTree />
-                  {claudeCode ? <SessionList /> : <ConversationList />}
+                  <SidebarSections agent={claudeCode} />
                 </aside>
               </Panel>
               <Separator className={styles.separator} />

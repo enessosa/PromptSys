@@ -294,3 +294,23 @@
   padding-bottom: 8px;
   border-top: 1px solid var(--ps-border);
 }
+
+.sectionToggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+.sectionToggle:hover { color: var(--ps-text); }
+.tree[data-collapsed] { flex: none; }
+.tree[data-collapsed] + .convs { flex: 1; max-height: none; }
+.rows { overflow-x: hidden; }

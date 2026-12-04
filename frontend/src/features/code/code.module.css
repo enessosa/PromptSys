@@ -80,7 +80,10 @@
 .ctxBar[data-level='warn'] i[data-on] { background: var(--ps-warn); }
 .ctxBar[data-level='high'] i[data-on] { background: var(--ps-danger); }
 .modeSelect { display: inline-flex; align-items: center; }
-.modeSelect select { padding: 1px 4px; border: 1px solid var(--ps-border); border-radius: 4px; background: var(--ps-bg-main); color: var(--ps-text-muted); font: inherit; font-size: 11px; }
+.modelSelect, .modeSelect select { padding: 1px 4px; border: 1px solid var(--ps-border); border-radius: 4px; background: var(--ps-bg-main); color: var(--ps-text-muted); font: inherit; font-size: 11px; }
+.modelSelect { min-width: 0; max-width: 100%; }
+.modelField { display: grid; gap: 4px; font-size: 13px; font-weight: 600; }
+.modelField select { padding: 6px 8px; font-size: 13px; }
 .modeSelect[data-active] select { border-color: var(--ps-accent); background: var(--ps-accent-muted); color: var(--ps-accent); }
 .srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
@@ -163,7 +166,7 @@
 @keyframes thinkingBlink { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .thinking { animation: none; } }
 
-.planTitle { font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; font-size: 10px; }
+.planTitle { display: flex; justify-content: space-between; align-items: center; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; font-size: 10px; }
 .planRow { display: grid; grid-template-columns: 20px minmax(30px, 1fr) 30px auto; align-items: center; gap: 6px; white-space: nowrap; }
 .planLabel { color: var(--ps-text); }
 .planBar { height: 4px; overflow: hidden; border-radius: 2px; background: var(--ps-border); }
@@ -183,3 +186,49 @@
   .composer { padding: 8px 10px 10px; }
   .scroll { padding-left: 10px; padding-right: 10px; }
 }
+
+/* The agent of a session in the sidebar (only Codex is marked; Claude Code is the default). */
+.providerBadge {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--borderColor-default, #30363d);
+  border-radius: 8px;
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--fgColor-muted, #8b949e);
+}
+
+.providerChoice {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.providerChoice legend {
+  font-weight: 600;
+  font-size: 14px;
+  margin-bottom: 6px;
+  padding: 0;
+}
+
+.providerChoice label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.providerChoice label[data-disabled] {
+  color: var(--fgColor-muted, #8b949e);
+}
+
+button.planUsage { width: 100%; border: 0; background: transparent; text-align: left; cursor: pointer; }
+button.planUsage:hover, button.planUsage:focus-visible { background: var(--ps-accent-muted); }
+.usageDetails { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; }
+.usageDetails dt { color: var(--ps-text-muted); }
+.usageDetails dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+
+.sessionsSection { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.sessionRows { min-height: 0; overflow: hidden auto; }

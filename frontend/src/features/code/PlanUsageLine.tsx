@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react'
+import { ChevronRightIcon } from '@primer/octicons-react'
 import type { PlanUsage, PlanWindow } from '../../api/types.ts'
-import { usePlanUsage } from './hooks.ts'
+import { CodexUsageDialog } from './CodexUsageDialog.tsx'
+import { selectActiveTab, useWorkspace } from '../../state/workspace.ts'
+import { useCodeSessions, usePlanUsage } from './hooks.ts'
 import { resetIn } from './model.ts'
 import styles from './code.module.css'
 
@@ -39,16 +42,38 @@ function Window({ label, w, now }: { label: string; w: PlanWindow; now: number }
   )
 }
 
-/** Account-wide plan limits, once for all sessions (they would contradict each other per session). Hidden until a turn reported them. */
-export function PlanUsageLine() {
-  const { data } = usePlanUsage()
-  const now = useNow()
-  if (!data || (!data.fiveHour && !data.sevenDay)) return null
+const shown = (plan: PlanUsage | null | undefined): plan is PlanUsage => Boolean(plan && (plan.fiveHour || plan.sevenDay))
+
+function Limits({ plan, heading, testId, now, onOpen }: { plan?: PlanUsage | null; heading: string; testId: string; now: number; onOpen?: () => void }) {
+  const Tag = onOpen ? 'button' : 'div'
   return (
-    <div className={styles.planUsage} data-testid="plan-usage" title={title(data)}>
-      <span className={styles.planTitle}>Plan limits</span>
-      {data.fiveHour && <Window label="5h" w={data.fiveHour} now={now} />}
-      {data.sevenDay && <Window label="7d" w={data.sevenDay} now={now} />}
-    </div>
+    <Tag onClick={onOpen} aria-label={onOpen ? heading : undefined} aria-haspopup={onOpen ? 'dialog' : undefined} className={styles.planUsage} data-testid={testId} title={plan ? title(plan) : undefined}>
+      <span className={styles.planTitle}>{heading}{onOpen && <ChevronRightIcon size={12} />}</span>
+      {plan?.fiveHour && <Window label="5h" w={plan.fiveHour} now={now} />}
+      {plan?.sevenDay && <Window label="7d" w={plan.sevenDay} now={now} />}
+    </Tag>
+  )
+}
+
+/**
+ * Account-wide plan limits, once for all sessions (they would contradict each other per session), one block per agent.
+ * An open Codex session can show its token counts even when the account has no limit report.
+ */
+export function PlanUsageLine() {
+  const tab = useWorkspace(selectActiveTab)
+  const sessions = useCodeSessions().data
+  const activeCodexId = tab?.type === 'code' ? sessions?.find((s) => s.id === tab.refId && s.provider === 'codex')?.id : undefined
+  const [open, setOpen] = useState(false)
+  const claude = usePlanUsage('claude').data
+  const { data: codex, refetch } = usePlanUsage('codex')
+  const now = useNow()
+  const showCodex = Boolean(codex || activeCodexId)
+  const both = shown(claude) && showCodex
+  return (
+    <>
+      {shown(claude) && <Limits plan={claude} heading={both ? 'Claude limits' : 'Plan limits'} testId="plan-usage" now={now} />}
+      {showCodex && <Limits plan={codex} heading="Codex limits" testId="plan-usage-codex" now={now} onOpen={() => { setOpen(true); void refetch() }} />}
+      {showCodex && open && <CodexUsageDialog plan={codex} sessionId={activeCodexId ?? codex?.sessionId} onClose={() => setOpen(false)} />}
+    </>
   )
 }

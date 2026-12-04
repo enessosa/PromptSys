@@ -2,12 +2,13 @@ import { useEffect, useMemo, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../../api/client.ts'
 import { eventJson, subscribeSse } from '../../api/sse.ts'
-import type { AppMode, CodeSession, PlanUsage, CodeSessionDetail, CodeStatus, GitInfo, PermissionMode, SessionCard, SessionChanges } from '../../api/types.ts'
+import type { AgentModel, AppMode, CodeSession, SessionUsage, PlanUsage, CodeSessionDetail, CodeStatus, GitInfo, PermissionMode, Provider, SessionCard, SessionChanges } from '../../api/types.ts'
 import { keys } from '../cards/hooks.ts'
 import { useSaveSettings, useSettings } from '../settings/hooks.ts'
 import { applyEvent, emptyState, fromRecord, replay, type ApprovalReply, type CodeEvent, type PastedImage, type SessionState } from './model.ts'
 
 export const codeKeys = {
+  usage: (id: number) => ['code', 'session', id, 'usage'] as const,
   status: ['code', 'status'] as const,
   sessions: ['code', 'sessions'] as const,
   session: (id: number) => ['code', 'session', id] as const,
@@ -43,10 +44,10 @@ export function useCodeStatus(enabled = true) {
 }
 
 /** Plan limits (5-hour / 7-day) of the account: one value for all sessions, refreshed when any session reports new numbers. */
-export function usePlanUsage(enabled = true) {
+export function usePlanUsage(provider: Provider = 'claude', enabled = true) {
   return useQuery({
-    queryKey: codeKeys.planUsage,
-    queryFn: ({ signal }) => api<PlanUsage | null>('/api/code/plan-usage', { signal }),
+    queryKey: [...codeKeys.planUsage, provider],
+    queryFn: ({ signal }) => api<PlanUsage | null>(provider === 'claude' ? '/api/code/plan-usage' : `/api/code/plan-usage/${provider}`, { signal }),
     enabled,
     retry: false,
   })
@@ -61,10 +62,36 @@ export function useCodeSessions(enabled = true) {
   })
 }
 
+export function useAgentModels(provider: Provider) {
+  return useQuery({
+    queryKey: ['code', 'models', provider],
+    queryFn: ({ signal }) => api<AgentModel[]>(`/api/code/models/${provider}`, { signal }),
+    staleTime: 60_000,
+  })
+}
+
+export function useSessionUsage(id: number) {
+  return useQuery({
+    queryKey: codeKeys.usage(id),
+    queryFn: ({ signal }) => api<SessionUsage>(`/api/code/sessions/${id}/usage`, { signal }),
+  })
+}
+
+export function useSetSessionModel(id: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (model: string | null) => api<CodeSession>(`/api/code/sessions/${id}`, { method: 'PATCH', body: { model } }),
+    onSuccess: ({ id: sessionId, model }) => {
+      qc.setQueryData<CodeSessionDetail>(codeKeys.session(sessionId), (detail) => detail && { ...detail, session: { ...detail.session, model } })
+      void qc.invalidateQueries({ queryKey: codeKeys.sessions })
+    },
+  })
+}
+
 export function useCreateSession() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (input: { projectPath: string; title?: string }) => api<CodeSession>('/api/code/sessions', { method: 'POST', body: input }),
+    mutationFn: (input: { projectPath: string; title?: string; provider?: Provider; model?: string | null }) => api<CodeSession>('/api/code/sessions', { method: 'POST', body: input }),
     onSuccess: () => qc.invalidateQueries({ queryKey: codeKeys.sessions }),
   })
 }
@@ -191,7 +218,11 @@ export function useCodeSession(sessionId: number) {
   })
   const data = detail.data
   // History as a state; live events continue from it (the first one takes it over).
-  const seed = useMemo(() => (data ? replay(data.events.map(fromRecord), emptyState(data.session.status, data.slashCommands, data.session.permissionMode)) : emptyState()), [data])
+  const events = data?.events
+  const commands = data?.slashCommands
+  const status = data?.session.status
+  const permissionMode = data?.session.permissionMode
+  const seed = useMemo(() => events ? replay(events.map(fromRecord), emptyState(status, commands, permissionMode)) : emptyState(), [events, status, commands, permissionMode])
   // Live state belongs to one loaded history: the view is reused when the user switches sessions, and after a reset the
   // history starts again at seq 1. A state left over from another session or from before the reset must not show here.
   const [live, setLiveFor] = useState<{ seed: SessionState; state: SessionState } | null>(null)
@@ -201,7 +232,7 @@ export function useCodeSession(sessionId: number) {
     setLiveFor((prev) => ({ seed, state: update(prev?.seed === seed ? prev.state : null) }))
 
   useEffect(() => {
-    if (!data) return
+    if (!events) return
     const ctl = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     const run = async () => {
@@ -211,6 +242,7 @@ export function useCodeSession(sessionId: number) {
           const event = { ...payload, type: ev.event, seq: Number(payload.seq) } as CodeEvent
           setLiveFor((prev) => ({ seed, state: applyEvent(prev?.seed === seed ? prev.state : seed, event) }))
           if (ev.event === 'status' || ev.event === 'result') void qc.invalidateQueries({ queryKey: codeKeys.sessions })
+          if (ev.event === 'usage' || ev.event === 'context') void qc.invalidateQueries({ queryKey: codeKeys.usage(sessionId) })
           if (ev.event === 'plan_usage') void qc.invalidateQueries({ queryKey: codeKeys.planUsage })
           if (ev.event === 'card') {
             void qc.invalidateQueries({ queryKey: codeKeys.cards(sessionId) })
@@ -228,7 +260,7 @@ export function useCodeSession(sessionId: number) {
       ctl.abort()
       clearTimeout(timer)
     }
-  }, [data, seed, sessionId, qc])
+  }, [events, seed, sessionId, qc])
 
   /** Shows a mode change at once; the `mode` event from the stream confirms it (and updates other tabs). */
   const setMode = (permissionMode: PermissionMode) => setLive((s) => ({ ...(s ?? seed), permissionMode }))
